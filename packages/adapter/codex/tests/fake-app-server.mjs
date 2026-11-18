@@ -51,6 +51,14 @@ function createServerRequestForScenario(scenario) {
           questions: [{ id: 'q', header: 'Pick', question: 'Choose', options: [{ label: 'A' }, { label: 'B' }] }],
         },
       }
+    case 'questions-rich':
+      return {
+        method: 'item/tool/requestUserInput',
+        params: {
+          itemId: 'tool',
+          questions: [{ id: 'q', header: 'Pick', question: 'Choose', isOther: true, isSecret: false, options: [{ label: 'A', description: 'First' }, { label: 'B', description: 'Second' }] }],
+        },
+      }
     case 'elicitation':
       return {
         method: 'mcpServer/elicitation/request',

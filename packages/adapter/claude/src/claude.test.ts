@@ -389,6 +389,29 @@ test("an aborted permission callback returns without publishing an interaction",
   } finally { await runtime.dispose(); }
 });
 
+test("AskUserQuestion keeps header, multiSelect and option descriptions, and answers map back to labels or Other text", async () => {
+  const native: unknown[] = [];
+  const { runtime, session } = await setup({}, async (_, stream) => {
+    native.push(await stream.options.canUseTool!("AskUserQuestion", { questions: [
+      { question: "Pick one", header: "Mode", multiSelect: false, options: [{ label: "Same", description: "First" }, { label: "Same", description: "Second" }] },
+      { question: "Pick many", header: "Flags", multiSelect: true, options: [{ label: "A", description: "a" }, { label: "B", description: "b" }, { label: "C", description: "c" }] },
+      { question: "Free", header: "Note" },
+    ] }, { signal: new AbortController().signal, toolUseID: "rich-question", requestId: "native-rich-question" }));
+    await stream.result();
+  });
+  const { events } = await submitAndCollect(session, (request) => request.kind === "userInput"
+    ? { kind: "userInput", answers: { q0: "o1", q1: ["o0", "o2", "my own"], q2: "hello" } } : { kind: "elicitation", action: "cancel" });
+  const requested = events.find((event) => event.type === "interaction/requested" && event.payload.kind === "userInput")?.payload;
+  expect(requested).toMatchObject({ questions: [
+    { id: "q0", header: "Mode", multiple: false, allowOther: true, options: [{ id: "o0", label: "Same", description: "First" }, { id: "o1", label: "Same", description: "Second" }] },
+    { id: "q1", header: "Flags", multiple: true, allowOther: true },
+    { id: "q2", header: "Note" },
+  ] });
+  expect((requested as { questions: Array<Record<string, unknown>> }).questions[2]).not.toHaveProperty("allowOther");
+  expect(native[0]).toMatchObject({ behavior: "allow", updatedInput: { answers: { "Pick one": "Same", "Pick many": "A, C, my own", Free: "hello" } } });
+  await runtime.dispose();
+});
+
 test("AskUserQuestion and URL elicitation use typed interactions with private URLs", async () => {
   const native: unknown[] = [];
   const { runtime, session } = await setup({}, async (_, stream) => {
@@ -396,7 +419,7 @@ test("AskUserQuestion and URL elicitation use typed interactions with private UR
     native.push(await stream.options.onElicitation!({ serverName: "mcp", message: "Authenticate", mode: "url", url: "https://example.com/auth?token=PRIVATE" }, { signal: new AbortController().signal, requestId: "url" }));
     await stream.result();
   });
-  const { events } = await submitAndCollect(session, (request) => request.kind === "userInput" ? { kind: "userInput", answers: { q0: "A" } } : { kind: "elicitation", action: "cancel" });
+  const { events } = await submitAndCollect(session, (request) => request.kind === "userInput" ? { kind: "userInput", answers: { q0: "o0" } } : { kind: "elicitation", action: "cancel" });
   expect(native[0]).toMatchObject({ behavior: "allow", updatedInput: { answers: { Choose: "A" } } }); expect(native[1]).toMatchObject({ action: "cancel" });
   expect(events.find((event) => event.type === "interaction/requested" && event.payload.kind === "elicitation")?.payload).toMatchObject({ privatePayloadAvailable: true }); await runtime.dispose();
 });

@@ -799,34 +799,49 @@ export class ClaudeBackendSession implements BackendSession {
           behavior: "allow",
           updatedInput: {
             ...input,
-            answers: Object.fromEntries(rawQuestions.map((question, index) => [
-              str(question.question), answer.answers[`q${index}`],
-            ])),
+            answers: Object.fromEntries(rawQuestions.flatMap((question, index) => {
+              const encoded = encodeUserQuestionAnswer(question, answer.answers[`q${index}`]);
+              return encoded === undefined ? [] : [[str(question.question), encoded] as const];
+            })),
           },
         });
         else finish({ behavior: "deny", message: "Invalid response" });
       },
     });
   }
-  /** Build stable qN question identities for permissionRequest so answers map back to native text. */
+  /** Build stable qN question identities and oN option identities for permissionRequest so answers
+   * map back to native question text and option labels, even when labels repeat. Native `header`,
+   * `multiSelect` and option `description` are carried through; Claude always offers a free-text
+   * "Other" beside its options, so questions with options advertise `allowOther`. */
   private createUserQuestionRequest(turnId: string, toolUseId: string, rawQuestions: Array<Record<string, unknown> & { question: string }>): InteractionRequested {
     return {
       interactionId: toolUseId,
       kind: "userInput",
       turnId,
       itemId: toolUseId,
-      questions: rawQuestions.map((question, index) => ({
-        // Answers above use the same zero-based qN IDs to recover the native question text.
-        id: `q${index}`,
-        prompt: question.question,
-        ...(Array.isArray(question.options) ? {
-          options: question.options.map((option) => ({
-            id: str(record(option).label) ?? String(option),
-            label: str(record(option).label) ?? String(option),
-          })),
-        } : {}),
-        ...(question.secret === true ? { secret: true } : {}),
-      })),
+      questions: rawQuestions.map((question, index) => {
+        const options = Array.isArray(question.options) ? question.options : undefined;
+        const header = str(question.header);
+        return {
+          // Answers above use the same zero-based qN IDs to recover the native question text.
+          id: `q${index}`,
+          prompt: question.question,
+          ...(header ? { header } : {}),
+          ...(options ? {
+            multiple: question.multiSelect === true,
+            ...(options.length ? { allowOther: true } : {}),
+            options: options.map((option, optionIndex) => {
+              const description = str(record(option).description);
+              return {
+                id: userQuestionOptionId(optionIndex),
+                label: str(record(option).label) ?? String(option),
+                ...(description ? { description } : {}),
+              };
+            }),
+          } : {}),
+          ...(question.secret === true ? { secret: true } : {}),
+        };
+      }),
     };
   }
   /** Offer session approval to permissionRequest only when the native callback supplied a
@@ -1172,6 +1187,20 @@ export { FileSessionStore } from "./store";
 
 function record(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 function str(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
+/** Stable option identity within one AskUserQuestion question (labels may repeat or be empty). */
+function userQuestionOptionId(index: number): string { return `o${index}`; }
+/** Turn an AHP userInput answer into Claude's native answer string: offered option IDs become their labels,
+ * anything else is the user's free-text "Other", and multi-select answers are comma-joined as Claude expects. */
+function encodeUserQuestionAnswer(question: Record<string, unknown>, value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const options = Array.isArray(question.options) ? question.options : [];
+  const labels = (Array.isArray(value) ? value : [value]).map((entry) => {
+    const text = typeof entry === "string" ? entry : JSON.stringify(entry) ?? String(entry);
+    const index = options.findIndex((_, optionIndex) => userQuestionOptionId(optionIndex) === text);
+    return index >= 0 ? str(record(options[index]).label) ?? String(options[index]) : text;
+  });
+  return labels.join(", ");
+}
 /** Normalize native values to JSON; absent or unserializable content becomes null. */
 function json(value: unknown): JsonValue { try { return JSON.parse(JSON.stringify(value ?? null)) as JsonValue; } catch { return null; } }
 /** Apply the protocol privacy projection to JSON-normalized native event/history content. */

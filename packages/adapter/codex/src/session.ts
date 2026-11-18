@@ -996,16 +996,24 @@ function projectApproval({ method, params, scope }: {
   return { interaction, encode }
 }
 
-/** Preserve question IDs and secret-input intent. The responder translates advertised choice IDs back to labels and passes free text through. */
+/** Preserve question IDs, headers, option descriptions, free-text (isOther) permission and secret-input intent. The responder translates advertised choice IDs back to labels and passes free text through. */
 function projectUserInput(params: NativeRecord, scope: InteractionScope): InteractionProjection {
   const questions = (Array.isArray(params.questions) ? params.questions : []).map(
     value => {
       const q = record(value)
+      const header = string(q.header)
+      const options = Array.isArray(q.options) ? q.options.map((option, index) => {
+        const description = string(record(option).description)
+        return { id: String(index), label: string(record(option).label) ?? '', ...(description ? { description } : {}) }
+      }) : undefined
       return {
         id: string(q.id) ?? '',
         prompt: string(q.question) ?? '',
+        ...(header ? { header } : {}),
         secret: q.isSecret === true,
-        options: Array.isArray(q.options) ? q.options.map((option, index) => ({ id: String(index), label: string(record(option).label) ?? '' })) : undefined,
+        // Native request_user_input is single-select; isOther marks a free-text answer beside the options.
+        ...(options?.length ? { multiple: false, ...(q.isOther === true ? { allowOther: true } : {}) } : {}),
+        options,
       }
     },
   )

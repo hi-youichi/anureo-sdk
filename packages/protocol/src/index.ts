@@ -216,11 +216,18 @@ function userInputIssues(
   return schemaValid && issues.length === 0 ? undefined : issues
 }
 
-/** Check required answers and offered IDs. Missing or empty options permit any JSON answer. */
+/**
+ * Check required answers and offered IDs. Missing or empty options permit any JSON answer.
+ * `allowOther` additionally accepts a non-empty free-text string wherever an option ID is accepted;
+ * an offered ID always wins when the text equals one. `multiple: false` rejects array answers,
+ * while an unset `multiple` keeps the earlier permissive behavior.
+ */
 function validatesQuestionAnswer(question: UserQuestion, answer: JsonValue | undefined): boolean {
   if (question.required !== false && answer === undefined) return false
   const options = question.options
   if (answer === undefined || !options?.length) return true
+  if (Array.isArray(answer) && question.multiple === false) return false
   const selected = Array.isArray(answer) ? answer : [answer]
-  return selected.every(value => typeof value === 'string' && options.some(option => option.id === value))
+  return selected.every(value => typeof value === 'string'
+    && (options.some(option => option.id === value) || (question.allowOther === true && value.trim() !== '')))
 }
