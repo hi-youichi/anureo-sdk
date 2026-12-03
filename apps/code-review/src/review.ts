@@ -1,7 +1,7 @@
 // Coordinates analysis, module review, serialized fixes and final verification.
 import { resolve } from 'node:path'
 import { HarnessSdkError } from '@anureo/sdk'
-import { agent, parallel, workflow } from '@anureo/workflow'
+import { agent, parallel, runDurable } from '@anureo/compose'
 import { reviewFailure, type ReviewFailure } from './errors'
 import { fixFindings } from './fix'
 import { reviewRepositoryRoot } from './git'
@@ -40,7 +40,7 @@ export async function reviewCode(options: ReviewOptions): Promise<ReviewReport> 
   const { execution, fixRequested, moduleIds, maxModules } = prepared
   // Bump revision when the persisted input/checkpoint contract changes.
   // sourceVersion carries the Git state fingerprint; backendConfiguration remains reserved.
-  const completed = await workflow({
+  const completed = await runDurable({
     name: 'code-review', revision: '9', directory: execution.directory, input: prepared.workflowInput,
   }, async (run): Promise<ReviewReport> => {
     execution.onProgress?.({ stage: 'workflow', status: 'started', runId: run.runId, directory: execution.directory })

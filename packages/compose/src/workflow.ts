@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { HarnessSdkError, sdkError } from '@anureo/sdk'
-import type { WorkflowContext, WorkflowOptions, WorkflowResult } from './workflow-types'
+import type { DurableRunContext, DurableRunOptions, DurableRunResult } from './workflow-types'
 import { RunState, runWith, storedFailure } from './workflow-state'
 import { freezeJson, jsonCopy, type JsonValue } from './persistence/json'
 import { openFileRun, type RunHandle } from './persistence/store'
@@ -20,10 +20,10 @@ import { openFileRun, type RunHandle } from './persistence/store'
  * root in SDK error details, using the supplied directory if initialization fails. A
  * lock-release failure can reject after the result and terminal manifest have been published.
  */
-export async function workflow<Input, Result>(
-  options: WorkflowOptions<Input>,
-  body: (run: WorkflowContext<Input>) => Result | Promise<Result>,
-): Promise<WorkflowResult<Awaited<Result>>> {
+export async function runDurable<Input, Result>(
+  options: DurableRunOptions<Input>,
+  body: (run: DurableRunContext<Input>) => Result | Promise<Result>,
+): Promise<DurableRunResult<Awaited<Result>>> {
   const runId = options?.runId ?? randomUUID()
   const state = new RunState()
   let handle: RunHandle | undefined
@@ -56,10 +56,10 @@ export async function workflow<Input, Result>(
  * frozen input and the writer snapshots it separately. Malformed options, a non-function body or
  * non-JSON input throw before storage opens. */
 function prepareRun<Input, Result>(
-  options: WorkflowOptions<Input>,
-  body: (run: WorkflowContext<Input>) => Result | Promise<Result>,
+  options: DurableRunOptions<Input>,
+  body: (run: DurableRunContext<Input>) => Result | Promise<Result>,
   runId: string,
-): { storageOptions: WorkflowOptions<JsonValue> & { runId: string }; context: WorkflowContext<Input> } {
+): { storageOptions: DurableRunOptions<JsonValue> & { runId: string }; context: DurableRunContext<Input> } {
   if (!options || typeof options !== 'object' || typeof body !== 'function') {
     throw new HarnessSdkError('INVALID_PARAMS')
   }
@@ -74,12 +74,12 @@ function prepareRun<Input, Result>(
 
 /** Give the body access to the journal through the async context. Stop dispatch on an uncaught
  * body failure and drain before choosing the terminal outcome, since settling agents can still
- * change it. Return the JSON result after publication. workflow routes rejections through abortRun. */
+ * change it. Return the JSON result after publication. runDurable routes rejections through abortRun. */
 async function completeRun<Input, Result>({ handle, state, body, context }: {
   handle: RunHandle
   state: RunState
-  body: (run: WorkflowContext<Input>) => Result | Promise<Result>
-  context: WorkflowContext<Input>
+  body: (run: DurableRunContext<Input>) => Result | Promise<Result>
+  context: DurableRunContext<Input>
 }): Promise<Awaited<Result>> {
   let value: Awaited<Result> | undefined
   try {
@@ -96,7 +96,7 @@ async function completeRun<Input, Result>({ handle, state, body, context }: {
 
 /** Record workflow's failure and drain before publishing the aggregate to an acquired handle.
  * Initialization failures can arrive before a handle exists. An abort publication error is
- * recorded as a storage failure. workflow still releases the handle and reports the final aggregate. */
+ * recorded as a storage failure. runDurable still releases the handle and reports the final aggregate. */
 async function abortRun({ cause, state, handle }: {
   cause: unknown
   state: RunState

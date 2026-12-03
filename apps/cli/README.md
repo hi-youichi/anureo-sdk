@@ -44,6 +44,8 @@ anureo [options] [prompt]          # prompt omitted or "-" reads stdin
   --sandbox <read-only|workspace|full>   Tool-permission posture (see mapping below)
   --schema <file>                  JSON Schema file constraining the final message
   --output <stream|result>         stream (default): AHP event JSONL
+  --compose <id>                   Run a registered Compose task with optional JSON args
+  --resume-compose <id> <runId>    Resume a registered Compose task from its journal
                                    result: one final JSON object
   --review-profile                 Propose improvements after a fixed bee completes
   --review-feedback <text>         Enable profile review and provide feedback
@@ -67,6 +69,48 @@ There are no config files, no daemon, no interactive mode, and no passthrough es
 | `swarm:<name>` | [Swarm adapter](../../packages/adapter/swarm/README.md) with one Client for the named backend | Choose `codex`, `claude`, `hermes`, `pi`, or `acp`. `swarm` is shorthand for `swarm:codex`. `--command` and `--args` follow the selected backend's rules. |
 
 The `ahp` protocol adapter (WebSocket, host-to-host) is intentionally not exposed: it is an embedding transport for SDK hosts, not a local harness.
+
+### Run a registered Compose task
+
+Install the CLI and Swarm adapter in the project so the registration file can
+resolve the Swarm authoring entry point.
+
+```sh
+npm install @anureo/cli @anureo/adapter-swarm
+```
+
+Save the registration in `.anureo/workflows/greet.mjs`.
+
+```js
+import { beer } from '@anureo/adapter-swarm/compose'
+
+export default {
+  id: 'greet',
+  description: 'Ask one bee to write a greeting',
+  revision: '1',
+  run: async ({ name }, { client, cwd }) =>
+    ({ greeting: await beer(`Write a greeting for ${name}.`, { client, cwd }) }),
+}
+```
+
+Run the task with a configured Swarm backend, such as an authenticated Codex CLI.
+The result's `text` field contains JSON with the `runId`. Pass that ID
+alongside the registration ID to resume. To resume again from the latest
+progress, use the previous result's `journalRunId` when present. Use `-` as
+the prompt to read JSON arguments from stdin.
+
+```sh
+npx anureo --harness swarm --output result --compose greet '{"name":"Ada"}'
+run_id='paste-the-run-id-here'
+npx anureo --harness swarm --output result --resume-compose greet "$run_id"
+```
+
+The CLI reads registrations from the working directory and `~/.anureo/workflows/`.
+Project files win when IDs match. Run journals live in `.anureo/workflow-runs/`
+under the project root. In a Swarm session, use `/compose list`,
+`/compose run greet {"name":"Ada"}`, or `/compose resume greet <runId>`.
+See the [Compose migration guide](../../docs/workflow/migrate-to-compose.md)
+for legacy aliases and recovery behavior.
 
 ### Fixed Swarm bees
 

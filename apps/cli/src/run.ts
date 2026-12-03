@@ -144,12 +144,12 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       const { loadSwarmWorkflows, workflowJournalDirectory } = await import('./workflows')
       const workflows = await loadSwarmWorkflows(options.cwd, options.homeDirectory)
       if (options.verbose) {
-        for (const workflow of workflows) io.err(`anureo: workflow ${workflow.id} (${workflow.scope}) from ${workflow.sourceFile}\n`)
+        for (const workflow of workflows) io.err(`anureo: Compose registration ${workflow.id} (${workflow.scope}) from ${workflow.sourceFile}\n`)
       }
       adapter = createSwarmAdapter({
         backend, profileEntries: profiles, profileReview, modelCatalog,
         ...(workflows.length > 0 ? {
-          workflows: {
+          compose: {
             registrations: workflows.map(({ scope: _scope, sourceFile: _sourceFile, ...registration }) => registration),
             journalDirectory: workflowJournalDirectory(project),
           },

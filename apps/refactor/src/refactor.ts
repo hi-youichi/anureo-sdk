@@ -1,7 +1,7 @@
 // Sequences design, planning, concurrent module work and integration under the run lock.
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 import { inAgentWorktree, runAgentWork } from './agent-work'
 import { defaultChecks, validateChecks, type CheckCommand } from './checks'
 import { repositoryDirectory } from './git'

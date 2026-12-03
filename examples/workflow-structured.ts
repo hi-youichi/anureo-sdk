@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { createClient } from '@anureo/sdk'
 import { createCodexAdapter } from '@anureo/adapter-codex'
 import { createClaudeAdapter } from '@anureo/adapter-claude'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 
 const selected = process.argv[2] ?? 'all'
 if (!['all', 'codex', 'claude'].includes(selected) || process.argv.length > 3) {

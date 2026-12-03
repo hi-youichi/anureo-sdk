@@ -1,8 +1,8 @@
-# Durable workflows
+# Durable runs with Anureo Compose
 
-`workflow(options, body)` adds a durable run identity and an agent-call journal
+`runDurable(options, body)` adds a durable run identity and an agent-call journal
 to ordinary TypeScript functions. It is optional: `agent`, `parallel`, and
-`pipeline` remain independently callable, and `agent()` outside `workflow()` is
+`pipeline` remain independently callable, and `agent()` outside `runDurable()` is
 unchanged. Inside a workflow body, every `agent()` call is checkpointed
 automatically — there is no explicit step API. The package requires Node.js
 22+; TypeScript loading is supplied by the application, such as Bun or tsx.
@@ -14,10 +14,11 @@ backend without real model requests or credentials:
 
 ```ts
 import { resolve } from 'node:path'
-import { agent, pipeline, workflow } from '@anureo/workflow'
+import { agent, pipeline, runDurable } from '@anureo/compose'
+import type { Client } from '@anureo/sdk'
 
 export function answerQuestions(client: Client, resumeFrom?: string) {
-  return workflow({
+  return runDurable({
     name: 'answers', revision: '1',
     directory: resolve('.anureo/workflows'),
     input: { questions: ['Map the modules.', 'List risky files.'] }, resumeFrom,
@@ -35,8 +36,8 @@ unknown execution outcomes and cleanup failures reject with a `HarnessSdkError`
 carrying `details.runId` and the storage root in `details.directory`.
 
 Run the [executable example](../../examples/workflow-persistence.ts) with
-`bun run example:workflow-persistence`. Pass the printed run ID on the next
-call: `bun run example:workflow-persistence <runId>`. Identical agent calls
+`bun run example:compose-persistence`. Pass the printed run ID on the next
+call: `bun run example:compose-persistence <runId>`. Identical agent calls
 return their saved results; the resumed run opens zero new sessions.
 
 ## Run options and context

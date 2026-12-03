@@ -1,14 +1,14 @@
-# Workflow primitives: parameters and return values
+# Anureo Compose primitive reference
 
 This document defines the parameter and result contracts for `agent()`,
-`parallel()`, `pipeline()`, and optional `workflow()` from `@anureo/workflow`. Anureo workflows use direct
+`parallel()`, `pipeline()`, and optional `runDurable()` from `@anureo/compose`. Anureo workflows use direct
 imports in ordinary TypeScript modules, with an explicit SDK Client and working
 directory for agent calls.
 
 - [agent](#agent): independent agent execution, options, and results.
 - [parallel](#parallel): concurrent callbacks and an input-ordered result barrier.
 - [pipeline](#pipeline): independent item chains with sequential stages.
-- [workflow](persistence.md): run identities, explicit step checkpoints, and failure recovery.
+- [runDurable](persistence.md) covers run identities, automatic checkpoints, and failure recovery.
 
 The primitives implement the contracts below as ordinary TypeScript functions.
 Their comparison with the recovered Claude Code 2.1.296 Workflow implementation
@@ -98,7 +98,7 @@ SDK Session/Turn APIs for those details and for multi-turn conversation reuse.
 
 ```ts
 import { z } from 'zod'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 
 const schema = z.strictObject({ issues: z.array(z.string()) })
 const result = await agent('Inspect this project and list its issues.', {
@@ -167,8 +167,8 @@ attaches download records, and implements internal retry and orchestration
 controls. Those host behaviors are not supplied by this package. No label/phase,
 agent registry, automatic worktree, tool-rule, effort or stall options are exposed.
 
-See the [workflow package guide](../../packages/workflow/README.md) and
-[implementation](../../packages/workflow/src/agent.ts).
+See the [workflow package guide](../../packages/compose/README.md) and
+[implementation](../../packages/compose/src/agent.ts).
 
 ## parallel
 
@@ -262,7 +262,7 @@ queues actual `agent()` executions through a separate agent gate.
 
 The current declaration adds `null` to each result type automatically.
 Its exact types and runtime behavior are defined by
-[parallel.ts](../../packages/workflow/src/parallel.ts).
+[parallel.ts](../../packages/compose/src/parallel.ts).
 
 ### Reference scope
 
@@ -400,7 +400,7 @@ The return type is an array of the awaited final stage type plus `null`, includi
 when an earlier stage fails or returns `null`. With zero stages it is the awaited
 input type plus `null`. Stage input types exclude only `null`, preserving
 `undefined`. Its exact types and runtime behavior
-are defined by [pipeline.ts](../../packages/workflow/src/pipeline.ts).
+are defined by [pipeline.ts](../../packages/compose/src/pipeline.ts).
 
 ### Reference scope
 

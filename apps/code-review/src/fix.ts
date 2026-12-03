@@ -1,7 +1,7 @@
 // Runs a fix agent in an isolated checkout and reports edits integrated into the original tree.
 import { HarnessSdkError, type Client } from '@anureo/sdk'
 import { relative, resolve, sep } from 'node:path'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 import { reviewFailure } from './errors'
 import { fixResultSchema } from './schema'
 import { buildFixPrompt } from './prompts'

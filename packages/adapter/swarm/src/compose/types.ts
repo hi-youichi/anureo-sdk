@@ -1,11 +1,11 @@
-// Workflow registration and option contracts for the swarm adapter.
+// Compose registration and option contracts for the swarm adapter.
 import { HarnessSdkError } from '@anureo/sdk'
 import type { Client } from '@anureo/sdk'
 import type { z } from 'zod'
 import { isBeeId } from '../profiles'
 
 /** Context handed to a registered workflow run; client maps agent()/beer() onto bees. */
-export interface SwarmWorkflowRunContext {
+export interface SwarmComposeRunContext {
   /** Swarm façade client. Pass it as AgentOptions.client so each agent()/beer() step runs as a bee. */
   readonly client: Client
   readonly cwd: string
@@ -15,51 +15,51 @@ export interface SwarmWorkflowRunContext {
 }
 
 /** A workflow file registered with the adapter. */
-export interface SwarmWorkflowRegistration<S extends z.ZodObject = z.ZodObject> {
-  /** Lowercase slug identifying the workflow to workflow_list/workflow_run and run manifests. */
+export interface SwarmComposeRegistration<S extends z.ZodObject = z.ZodObject> {
+  /** Lowercase slug identifying the workflow to compose_list/compose_run and run manifests. */
   id: string
   /** One-line description shown to agents choosing between workflows. */
   description: string
   /** Bump when step semantics change; participates in the run manifest and resume validation. */
   revision: string
-  /** Optional zod object validating and typing args from workflow_run. */
+  /** Optional zod object validating and typing args from compose_run. */
   argsSchema?: S
-  /** Execute the workflow. Return a JSON-serializable value for workflow_status and host callers. */
-  run(args: z.output<S>, context: SwarmWorkflowRunContext): Promise<unknown>
+  /** Execute the workflow. Return a JSON-serializable value for compose_status and host callers. */
+  run(args: z.output<S>, context: SwarmComposeRunContext): Promise<unknown>
 }
 
-/** Budgets for workflow execution; defaults in parseWorkflowOptions. */
-export interface SwarmWorkflowLimits {
-  /** Concurrent workflow steps across all runs in one session. Default 8. */
+/** Budgets for Compose execution; defaults in parseSwarmComposeOptions. */
+export interface SwarmComposeLimits {
+  /** Concurrent Compose steps across all runs in one session. Default 8. */
   maxConcurrentSteps?: number
   /** Steps of one run waiting for a slot or bee. Default 64. */
   maxQueueDepthPerRun?: number
   /** Total delegations one run may start. Default 128. */
   maxStepsPerRun?: number
-  /** Maximum workflow nesting depth; 0 forbids member-triggered runs. Default 1. */
+  /** Maximum Compose nesting depth; 0 forbids member-triggered runs. Default 1. */
   maxDepth?: number
 }
 
-export interface SwarmWorkflowOptions extends SwarmWorkflowLimits {
+export interface SwarmComposeOptions extends SwarmComposeLimits {
   /** Nonempty; feature is disabled when omitted. */
-  registrations: readonly SwarmWorkflowRegistration[]
+  registrations: readonly SwarmComposeRegistration[]
   /** Journal directory for run manifests and step journals; omit for memory-only runs. */
   journalDirectory?: string
-  /** Advertise turn.outputSchema to workflow steps. Optimistic default true. */
+  /** Advertise turn.outputSchema to Compose steps. Optimistic default true. */
   outputSchema?: boolean
 }
 
-export interface ParsedSwarmWorkflowOptions {
-  readonly registrations: readonly SwarmWorkflowRegistration[]
-  readonly limits: Required<SwarmWorkflowLimits>
+export interface ParsedSwarmComposeOptions {
+  readonly registrations: readonly SwarmComposeRegistration[]
+  readonly limits: Required<SwarmComposeLimits>
   readonly journalDirectory?: string
   readonly outputSchema: boolean
 }
 
-const DEFAULT_LIMITS: Required<SwarmWorkflowLimits> = { maxConcurrentSteps: 8, maxQueueDepthPerRun: 64, maxStepsPerRun: 128, maxDepth: 1 }
+const DEFAULT_LIMITS: Required<SwarmComposeLimits> = { maxConcurrentSteps: 8, maxQueueDepthPerRun: 64, maxStepsPerRun: 128, maxDepth: 1 }
 
 /** Validate one registration supplied by an embedding application or file loader. */
-export function parseSwarmWorkflowRegistration(value: unknown): SwarmWorkflowRegistration {
+export function parseSwarmComposeRegistration(value: unknown): SwarmComposeRegistration {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a registration object')
   const entry = value as Record<string, unknown>
   if (!isBeeId(entry.id)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a lowercase registration id matching ^[a-z][a-z0-9-]{0,39}$')
@@ -70,19 +70,19 @@ export function parseSwarmWorkflowRegistration(value: unknown): SwarmWorkflowReg
     throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'argsSchema must be a zod object')
   }
   for (const key of Object.keys(entry)) if (!['id', 'description', 'revision', 'argsSchema', 'run'].includes(key)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', `Unknown registration field "${key}"`)
-  return { id: entry.id, description: entry.description, revision: entry.revision, ...(entry.argsSchema === undefined ? {} : { argsSchema: entry.argsSchema as SwarmWorkflowRegistration['argsSchema'] }), run: entry.run as SwarmWorkflowRegistration['run'] }
+  return { id: entry.id, description: entry.description, revision: entry.revision, ...(entry.argsSchema === undefined ? {} : { argsSchema: entry.argsSchema as SwarmComposeRegistration['argsSchema'] }), run: entry.run as SwarmComposeRegistration['run'] }
 }
 
-/** Validate and detach workflow options; undefined feature configuration returns undefined. */
-export function parseSwarmWorkflowOptions(value: SwarmWorkflowOptions | undefined): ParsedSwarmWorkflowOptions | undefined {
+/** Validate and detach Compose options; undefined feature configuration returns undefined. */
+export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined): ParsedSwarmComposeOptions | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || !Array.isArray(value.registrations) || value.registrations.length === 0) {
     throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a nonempty registrations array')
   }
-  const registrations = value.registrations.map(parseSwarmWorkflowRegistration)
+  const registrations = value.registrations.map(parseSwarmComposeRegistration)
   const ids = new Set(registrations.map(registration => registration.id))
-  if (ids.size !== registrations.length) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Duplicate workflow id')
-  const limits: Required<SwarmWorkflowLimits> = {
+  if (ids.size !== registrations.length) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Duplicate Compose id')
+  const limits: Required<SwarmComposeLimits> = {
     ...DEFAULT_LIMITS,
     ...(value.maxConcurrentSteps === undefined ? {} : { maxConcurrentSteps: value.maxConcurrentSteps }),
     ...(value.maxQueueDepthPerRun === undefined ? {} : { maxQueueDepthPerRun: value.maxQueueDepthPerRun }),

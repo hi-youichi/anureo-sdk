@@ -9,7 +9,7 @@ import { createClient, HarnessSdkError, type Client } from '@anureo/sdk'
 import { createScriptedAdapter, type FakeAdapterOptions } from '@anureo/conformance'
 import type { HarnessError } from '@anureo/protocol'
 import { z } from 'zod'
-import { workflow, parallel, agent, type WorkflowOptions } from './index'
+import { runDurable, parallel, agent, type DurableRunOptions } from './index'
 import { canonicalJson, digest } from './persistence/json'
 import { record, type JournalEvent } from './persistence/records'
 
@@ -41,13 +41,13 @@ function failingExecute(error: HarnessError): NonNullable<FakeAdapterOptions['ex
 }
 
 test('root runtime exports contain the four independently usable primitives', async () => {
-  expect(Object.keys(await import('./index')).sort()).toEqual(['agent', 'isDroppedOutcome', 'journaledCall', 'parallel', 'pipeline', 'prepareOutputSchema', 'workflow'])
+  expect(Object.keys(await import('./index')).sort()).toEqual(['agent', 'isDroppedOutcome', 'journaledCall', 'parallel', 'pipeline', 'prepareOutputSchema', 'runDurable'])
 })
 
 test('run identity is durable before body, inputs are isolated, and results are persisted', async () => {
   const options = { ...await setup(), input: { values: [1] } }
   const { client } = await fixture()
-  const result = await workflow(options, async run => {
+  const result = await runDurable(options, async run => {
     const manifest = JSON.parse(await readFile(join(options.directory, run.runId, 'run.json'), 'utf8'))
     expect(manifest.identity.runId).toBe(run.runId)
     expect(manifest.status).toBe('running')
@@ -72,15 +72,15 @@ test('resumed runs replay identical agent calls from the journal without new ses
   const { client, adapter } = await fixture()
   const body = async () =>
     agent('{"value":1}', { client, cwd: options.directory, schema: z.strictObject({ value: z.number() }) })
-  const first = await workflow(options, body)
+  const first = await runDurable(options, body)
   expect(adapter.opened).toHaveLength(1)
   expect(first.result).toEqual({ value: 1 })
-  const second = await workflow({ ...options, resumeFrom: first.runId }, body)
+  const second = await runDurable({ ...options, resumeFrom: first.runId }, body)
   expect(adapter.opened).toHaveLength(1)
   expect(second.result).toEqual({ value: 1 })
   // The resumed run carries its own journal copy; the source can be deleted.
   await rm(join(options.directory, first.runId), { recursive: true })
-  const third = await workflow({ ...options, resumeFrom: second.runId }, body)
+  const third = await runDurable({ ...options, resumeFrom: second.runId }, body)
   expect(adapter.opened).toHaveLength(1)
   expect(third.result).toEqual({ value: 1 })
 })
@@ -88,14 +88,14 @@ test('resumed runs replay identical agent calls from the journal without new ses
 test('chained keys invalidate the downstream prefix when any call changes', async () => {
   const options = await setup()
   const { client, adapter } = await fixture()
-  const first = await workflow(options, async () => {
+  const first = await runDurable(options, async () => {
     const a = await agent('a', { client, cwd: options.directory })
     const b = await agent('b', { client, cwd: options.directory })
     return `${a}${b}`
   })
   expect(first.result).toBe('ab')
   expect(adapter.opened).toHaveLength(2)
-  const second = await workflow({ ...options, resumeFrom: first.runId }, async () => {
+  const second = await runDurable({ ...options, resumeFrom: first.runId }, async () => {
     const a = await agent('a', { client, cwd: options.directory })
     const changed = await agent('CHANGED', { client, cwd: options.directory })
     const b = await agent('b', { client, cwd: options.directory })
@@ -109,13 +109,13 @@ test('prompt, options, and client identity changes miss the cache', async () => 
   const options = await setup()
   const { client, adapter } = await fixture()
   const other = await fixture()
-  const first = await workflow(options, () => agent('same', { client, cwd: options.directory, model: 'm1' }))
+  const first = await runDurable(options, () => agent('same', { client, cwd: options.directory, model: 'm1' }))
   expect(adapter.opened).toHaveLength(1)
-  await workflow({ ...options, resumeFrom: first.runId }, () => agent('same', { client, cwd: options.directory, model: 'm2' }))
+  await runDurable({ ...options, resumeFrom: first.runId }, () => agent('same', { client, cwd: options.directory, model: 'm2' }))
   expect(adapter.opened).toHaveLength(2)
-  await workflow({ ...options, resumeFrom: first.runId }, () => agent('other', { client, cwd: options.directory, model: 'm1' }))
+  await runDurable({ ...options, resumeFrom: first.runId }, () => agent('other', { client, cwd: options.directory, model: 'm1' }))
   expect(adapter.opened).toHaveLength(3)
-  await workflow({ ...options, resumeFrom: first.runId }, () => agent('same', { client: other.client, cwd: options.directory, model: 'm1' }))
+  await runDurable({ ...options, resumeFrom: first.runId }, () => agent('same', { client: other.client, cwd: options.directory, model: 'm1' }))
   expect(adapter.opened).toHaveLength(3)
   expect(other.adapter.opened).toHaveLength(1)
 })
@@ -123,8 +123,8 @@ test('prompt, options, and client identity changes miss the cache', async () => 
 test('lone surrogates and replacement characters have distinct replay keys', async () => {
   const options = await setup()
   const { client, adapter } = await fixture()
-  const first = await workflow(options, () => agent('\ud800', { client, cwd: options.directory }))
-  const second = await workflow({ ...options, resumeFrom: first.runId }, () =>
+  const first = await runDurable(options, () => agent('\ud800', { client, cwd: options.directory }))
+  const second = await runDurable({ ...options, resumeFrom: first.runId }, () =>
     agent('\ufffd', { client, cwd: options.directory }))
   expect(first.result).toBe('\ud800')
   expect(second.result).toBe('\ufffd')
@@ -134,10 +134,10 @@ test('lone surrogates and replacement characters have distinct replay keys', asy
 test('name or revision changes reject resume before the body runs', async () => {
   const options = await setup()
   const { client } = await fixture()
-  const first = await workflow(options, () => agent('a', { client, cwd: options.directory }))
+  const first = await runDurable(options, () => agent('a', { client, cwd: options.directory }))
   for (const update of [{ revision: '2' }, { name: 'other' }]) {
     let entered = false
-    await expect(workflow({ ...options, ...update, resumeFrom: first.runId }, () => {
+    await expect(runDurable({ ...options, ...update, resumeFrom: first.runId }, () => {
       entered = true; return 'bad'
     })).rejects.toMatchObject({ code: 'WORKFLOW_INCOMPATIBLE_RUN' })
     expect(entered).toBe(false)
@@ -149,11 +149,11 @@ test('dropped agents never cache and resume repeats them', async () => {
   const { client, adapter } = await fixture({
     execute: failingExecute({ code: 'RATE_LIMITED', message: 'limited', retryable: true, outcomeUnknown: false }),
   })
-  const first = await workflow(options, async () =>
+  const first = await runDurable(options, async () =>
     await agent('dropped', { client, cwd: options.directory }))
   expect(first.result).toBeNull()
   expect(first.status).toBe('incomplete')
-  await workflow({ ...options, resumeFrom: first.runId }, () => agent('dropped', { client, cwd: options.directory }))
+  await runDurable({ ...options, resumeFrom: first.runId }, () => agent('dropped', { client, cwd: options.directory }))
   expect(adapter.opened).toHaveLength(2)
 })
 
@@ -162,11 +162,11 @@ test('failed agent outcomes stay incomplete through composition and re-execute o
   const { client, adapter } = await fixture({
     execute: failingExecute({ code: 'NATIVE_FAILED', message: 'failed', retryable: true, outcomeUnknown: false }),
   })
-  const result = await workflow(options, async () =>
+  const result = await runDurable(options, async () =>
     await parallel([() => agent('failing', { client, cwd: options.directory })]))
   expect(result.status).toBe('incomplete')
   expect(result.result).toEqual([null])
-  await workflow({ ...options, resumeFrom: result.runId }, () =>
+  await runDurable({ ...options, resumeFrom: result.runId }, () =>
     parallel([() => agent('failing', { client, cwd: options.directory })]))
   expect(adapter.opened).toHaveLength(2)
 })
@@ -176,7 +176,7 @@ test('unknown previous outcomes require reconciliation instead of silent re-exec
   const { client, adapter } = await fixture({
     execute: failingExecute({ code: 'NATIVE_FAILED', message: 'unknown', retryable: false, outcomeUnknown: true }),
   })
-  const failure: unknown = await workflow(options, () => agent('unknown', { client, cwd: options.directory }))
+  const failure: unknown = await runDurable(options, () => agent('unknown', { client, cwd: options.directory }))
     .then(
       value => { throw new Error(`expected rejection, completed with ${JSON.stringify(value)}`) },
       cause => cause,
@@ -187,7 +187,7 @@ test('unknown previous outcomes require reconciliation instead of silent re-exec
   expect(adapter.opened).toHaveLength(1)
   const runId = failure.details?.runId
   if (typeof runId !== 'string') throw new Error('expected the failed run ID')
-  await expect(workflow({ ...options, resumeFrom: runId }, () =>
+  await expect(runDurable({ ...options, resumeFrom: runId }, () =>
     agent('unknown', { client, cwd: options.directory })))
     .rejects.toMatchObject({ code: 'WORKFLOW_RECONCILIATION_REQUIRED' })
   const revisedAdapter = createScriptedAdapter()
@@ -196,7 +196,7 @@ test('unknown previous outcomes require reconciliation instead of silent re-exec
     adapter: revisedAdapter,
   }
   clients.push(revised.client)
-  await expect(workflow({ ...options, resumeFrom: runId }, () =>
+  await expect(runDurable({ ...options, resumeFrom: runId }, () =>
     agent('unknown', { client: revised.client, cwd: options.directory })))
     .rejects.toMatchObject({ code: 'WORKFLOW_RECONCILIATION_REQUIRED' })
   expect(adapter.opened).toHaveLength(1)
@@ -219,15 +219,15 @@ test('a failed journal replacement preserves exact-key uncertainty in the manife
 
   const { client, adapter } = await crashClient()
   const resumed = { ...options, resumeFrom: 'crashed' }
-  await expect(workflow({ ...resumed, runId: 'blocked' }, () => agent('work', { client, cwd: options.directory })))
+  await expect(runDurable({ ...resumed, runId: 'blocked' }, () => agent('work', { client, cwd: options.directory })))
     .rejects.toMatchObject({ code: 'WORKFLOW_RECONCILIATION_REQUIRED' })
-  await expect(workflow({ ...resumed, resumeFrom: 'blocked' }, () => agent('work', { client, cwd: options.directory })))
+  await expect(runDurable({ ...resumed, resumeFrom: 'blocked' }, () => agent('work', { client, cwd: options.directory })))
     .rejects.toMatchObject({ code: 'WORKFLOW_RECONCILIATION_REQUIRED' })
   expect(adapter.opened).toHaveLength(0)
-  const other = await workflow(resumed, () => agent('other', { client, cwd: options.directory }))
+  const other = await runDurable(resumed, () => agent('other', { client, cwd: options.directory }))
   expect(other.result).toBe('other')
   await writeFile(join(source, 'journal.json'), '[]')
-  await expect(workflow(resumed, () => agent('work', { client, cwd: options.directory })))
+  await expect(runDurable(resumed, () => agent('work', { client, cwd: options.directory })))
     .rejects.toMatchObject({ code: 'WORKFLOW_CHECKPOINT_INVALID' })
   expect(adapter.opened).toHaveLength(1)
 })
@@ -235,7 +235,7 @@ test('a failed journal replacement preserves exact-key uncertainty in the manife
 test('workflow rejections preserve schema diagnostics outside the stored failure summary', async () => {
   const options = { ...await setup(), runId: 'schema-error' }
   const { client, adapter } = await fixture()
-  await expect(workflow(options, () => agent('work', {
+  await expect(runDurable(options, () => agent('work', {
     client, cwd: options.directory, schema: z.strictObject({ value: z.string().optional() }),
   }))).rejects.toMatchObject({
     code: 'INVALID_PARAMS', details: { rule: 'valueConversionOrNonportableType', runId: options.runId },
@@ -251,7 +251,7 @@ test('storage failure is sticky and blocks subsequent agent dispatch', async () 
   const options = await setup()
   const { client, adapter } = await fixture()
   let id = ''
-  await expect(workflow(options, async run => {
+  await expect(runDurable(options, async run => {
     id = run.runId
     // Block atomic replacement of the journal while leaving the open writer lock alone.
     const journal = join(options.directory, id, 'journal.json')
@@ -270,7 +270,7 @@ test('body completion waits for already registered unawaited agent work', async 
   const { client } = await fixture()
   const entered = Promise.withResolvers<void>()
   let ended = false
-  const result = workflow(options, () => {
+  const result = runDurable(options, () => {
     void agent('slow', { client, cwd: options.directory }).then(() => { ended = true })
     entered.resolve()
     return 'body'
@@ -284,7 +284,7 @@ test('agent calls detached from the run context execute as ordinary unjournaled 
   const options = await setup()
   const { client, adapter } = await fixture()
   let saved!: () => Promise<unknown>
-  await workflow(options, () => {
+  await runDurable(options, () => {
     saved = () => agent('late', { client, cwd: options.directory })
     return 'body'
   })
@@ -298,7 +298,7 @@ test('source activity, target competition, and reused explicit ids reject before
   const { client } = await fixture()
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const first = workflow({ ...options, runId: 'owned' }, async () => {
+  const first = runDurable({ ...options, runId: 'owned' }, async () => {
     entered.resolve()
     await agent('held', { client, cwd: options.directory })
     await release.promise
@@ -306,26 +306,26 @@ test('source activity, target competition, and reused explicit ids reject before
   })
   await entered.promise
   try {
-    await expect(workflow({ ...options, runId: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_RUN_EXISTS' })
-    await expect(workflow({ ...options, resumeFrom: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_SOURCE_ACTIVE' })
+    await expect(runDurable({ ...options, runId: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_RUN_EXISTS' })
+    await expect(runDurable({ ...options, resumeFrom: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_SOURCE_ACTIVE' })
   } finally {
     release.resolve()
     await first
   }
-  await expect(workflow({ ...options, runId: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_RUN_EXISTS' })
+  await expect(runDurable({ ...options, runId: 'owned' }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_RUN_EXISTS' })
 })
 
 test('initialization rejects invalid identities and releases a failed target claim before entering body', async () => {
   const options = await setup()
   let entered = false
-  await expect(workflow({ ...options, runId: '../escape', revision: '' }, () => { entered = true; return {} }))
+  await expect(runDurable({ ...options, runId: '../escape', revision: '' }, () => { entered = true; return {} }))
     .rejects.toMatchObject({
       code: 'INVALID_PARAMS',
       message: 'Invalid workflow options: runId must be a valid directory basename (at most 255 UTF-8 bytes), revision must be a nonempty string',
     })
   const { client } = await fixture()
-  const original = await workflow({ ...options, runId: 'source' }, () => agent('a', { client, cwd: options.directory }))
-  await expect(workflow({ ...options, name: 'incompatible', runId: 'target', resumeFrom: original.runId }, () => {
+  const original = await runDurable({ ...options, runId: 'source' }, () => agent('a', { client, cwd: options.directory }))
+  await expect(runDurable({ ...options, name: 'incompatible', runId: 'target', resumeFrom: original.runId }, () => {
     entered = true; return {}
   })).rejects.toMatchObject({ code: 'WORKFLOW_INCOMPATIBLE_RUN' })
   expect(entered).toBe(false)
@@ -334,13 +334,13 @@ test('initialization rejects invalid identities and releases a failed target cla
 
 test('overlapping target roots are rejected without creating directories in the source', async () => {
   const options = await setup()
-  const first = await workflow(options, () => 'source')
+  const first = await runDurable(options, () => 'source')
   const source = join(options.directory, first.runId)
   const alias = join(options.directory, 'alias')
   await symlink(source, alias, 'dir')
   const original = await readdir(source)
   for (const root of [source, alias]) {
-    await expect(workflow({
+    await expect(runDurable({
       ...options, directory: join(root, 'missing', 'nested'),
       resumeFrom: { directory: options.directory, runId: first.runId },
     }, () => 'bad')).rejects.toMatchObject({ code: 'WORKFLOW_OVERLAPPING_RUNS' })
@@ -351,8 +351,8 @@ test('overlapping target roots are rejected without creating directories in the 
 test('preallocated Unicode and spaced output names resume without changing directory meaning', async () => {
   const options = await setup()
   const { client, adapter } = await fixture()
-  const first = await workflow({ ...options, runId: '审查 output' }, () => agent('同', { client, cwd: options.directory }))
-  const result = await workflow({ ...options, resumeFrom: first.runId }, () => agent('同', { client, cwd: options.directory }))
+  const first = await runDurable({ ...options, runId: '审查 output' }, () => agent('同', { client, cwd: options.directory }))
+  const result = await runDurable({ ...options, resumeFrom: first.runId }, () => agent('同', { client, cwd: options.directory }))
   expect(first.runId).toBe('审查 output')
   expect(result.result).toBe('同')
   expect(adapter.opened).toHaveLength(1)
@@ -362,7 +362,7 @@ test('corrupt or missing recovery materials fail rather than execute', async () 
   for (const variant of ['bad-json', 'stale', 'missing', 'symlink'] as const) {
     const options = await setup()
     const { client, adapter } = await fixture()
-    const first = await workflow(options, () => agent('a', { client, cwd: options.directory }))
+    const first = await runDurable(options, () => agent('a', { client, cwd: options.directory }))
     const path = join(options.directory, first.runId, 'journal.json')
     if (variant === 'bad-json') await writeFile(path, '{broken')
     else if (variant === 'stale') await writeFile(path, '[]')
@@ -370,7 +370,7 @@ test('corrupt or missing recovery materials fail rather than execute', async () 
       await rm(path)
       if (variant === 'symlink') await symlink(join(options.directory, first.runId, 'run.json'), path)
     }
-    await expect(workflow({ ...options, resumeFrom: first.runId }, () => agent('a', { client, cwd: options.directory })))
+    await expect(runDurable({ ...options, resumeFrom: first.runId }, () => agent('a', { client, cwd: options.directory })))
       .rejects.toMatchObject({ code: 'WORKFLOW_CHECKPOINT_INVALID' })
     expect(adapter.opened).toHaveLength(1)
   }
@@ -379,12 +379,12 @@ test('corrupt or missing recovery materials fail rather than execute', async () 
 test('rejects correctly digested manifests with older format versions', async () => {
   const options = await setup()
   const { client } = await fixture()
-  const first = await workflow(options, () => agent('a', { client, cwd: options.directory }))
+  const first = await runDurable(options, () => agent('a', { client, cwd: options.directory }))
   const manifestPath = join(options.directory, first.runId, 'run.json')
   const { recordDigest: _, ...payload } = JSON.parse(await readFile(manifestPath, 'utf8'))
   for (const checkpointFormatVersion of [1, 2]) {
     await writeFile(manifestPath, canonicalJson(record({ ...payload, checkpointFormatVersion })))
-    await expect(workflow({ ...options, resumeFrom: first.runId }, () => 'bad'))
+    await expect(runDurable({ ...options, resumeFrom: first.runId }, () => 'bad'))
       .rejects.toMatchObject({ code: 'WORKFLOW_CHECKPOINT_INVALID' })
   }
 })
@@ -399,16 +399,19 @@ test('strict JSON rejects lossy inputs and canonical hashes ignore object insert
   expect(digest({ a: 1, b: 2 })).toBe(digest({ b: 2, a: 1 }))
 })
 
+// Windows terminates the fixture with status 1. Unix shells report 128 + SIGKILL.
+const crashExitCode = process.platform === 'win32' ? 1 : 137
+
 test('real process death at durable boundaries replays committed agent work only', async () => {
   for (const phase of ['before-started', 'after-execute', 'before-final', 'after-later-result']) {
     const options = await setup()
-    await runCrashFixture(options.directory, phase, 137)
+    await runCrashFixture(options.directory, phase, crashExitCode)
     if (phase === 'before-started' || phase === 'after-execute') {
       const journal = JSON.parse(await readFile(join(options.directory, 'crashed', 'journal.json'), 'utf8')) as JournalEvent[]
       expect(journal.map(event => event.type)).toEqual(phase === 'before-started' ? [] : ['started'])
     }
     const { client, adapter } = await crashClient()
-    const result = await workflow({ ...options, name: 'crash-test', resumeFrom: 'crashed' }, async () => {
+    const result = await runDurable({ ...options, name: 'crash-test', resumeFrom: 'crashed' }, async () => {
       const first = agent('work', { client, cwd: options.directory })
       // An unfinished first key permits a rerun without invalidating the second key's saved result.
       return phase === 'after-later-result'
@@ -437,19 +440,19 @@ test('a retry invalidates inherited suffix results even when the process dies be
     },
   })
   const cwd = options.directory
-  const source = await workflow({ ...options, runId: 'source' }, async () => {
+  const source = await runDurable({ ...options, runId: 'source' }, async () => {
     await agent('prefix', { client: sourceClient, cwd })
     await expect(agent('work', { client: sourceClient, cwd })).rejects.toMatchObject({ code: 'NATIVE_FAILED' })
     return agent('later', { client: sourceClient, cwd })
   })
   expect(source.status).toBe('incomplete')
   expect(source.result).toBe('later')
-  await runCrashFixture(cwd, 'after-retry', 137)
+  await runCrashFixture(cwd, 'after-retry', crashExitCode)
   const journal = JSON.parse(await readFile(join(cwd, 'crashed', 'journal.json'), 'utf8')) as JournalEvent[]
   expect(journal.slice(-2)).toMatchObject([{ type: 'started' }, { type: 'result', result: 'work' }])
 
   const { client, adapter } = await crashClient()
-  const result = await workflow({ ...options, resumeFrom: 'crashed' }, async () => {
+  const result = await runDurable({ ...options, resumeFrom: 'crashed' }, async () => {
     const prefix = await agent('prefix', { client, cwd })
     const work = await agent('work', { client, cwd })
     const later = await agent('later', { client, cwd })
@@ -479,13 +482,13 @@ async function crashClient(options?: FakeAdapterOptions) {
 test('an interrupted run reuses the unchanged call prefix in original order', async () => {
   const options = await setup()
   const { client, adapter } = await fixture()
-  await expect(workflow({ ...options, runId: 'partial' }, async () => {
+  await expect(runDurable({ ...options, runId: 'partial' }, async () => {
     for (let n = 0; n < 3; n++) await agent(`item-${n}`, { client, cwd: options.directory })
     throw new HarnessSdkError('HOST_STOPPED')
   })).rejects.toMatchObject({ code: 'HOST_STOPPED' })
   expect(adapter.opened).toHaveLength(3)
   const executed: number[] = []
-  const result = await workflow({ ...options, resumeFrom: 'partial' }, async () => {
+  const result = await runDurable({ ...options, resumeFrom: 'partial' }, async () => {
     for (let n = 0; n < 3; n++) await agent(`item-${n}`, { client, cwd: options.directory })
     for (let n = 3; n < 5; n++) { await agent(`item-${n}`, { client, cwd: options.directory }); executed.push(n) }
     return 'done'
@@ -496,8 +499,8 @@ test('an interrupted run reuses the unchanged call prefix in original order', as
 })
 
 /** Compile-only consumer checks for context and awaited body-result inference; never invoked. */
-function typeChecks(options: WorkflowOptions<{ files: string[] }>) {
-  const run = workflow(options, async context => {
+function typeChecks(options: DurableRunOptions<{ files: string[] }>) {
+  const run = runDurable(options, async context => {
     const file: string = context.input.files[0]!
     const result = await agent('review', {
       client: {} as never, cwd: file, schema: z.strictObject({ value: z.number() }),

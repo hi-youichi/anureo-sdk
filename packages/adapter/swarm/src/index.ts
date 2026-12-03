@@ -13,10 +13,10 @@ import { ResultStore, type SwarmResultOptions } from './results'
 import { CompletionMailbox, type SwarmMailboxOptions } from './coordination/mailbox'
 import type { EvolutionController } from './evolution/types'
 import { HookRunner, type SwarmHookOptions, type HookContext } from './hooks'
-import { parseSwarmWorkflowOptions, type SwarmWorkflowOptions } from './workflow/types'
-import { WorkflowRunner } from './workflow/runner'
+import { parseSwarmComposeOptions, type SwarmComposeOptions } from './compose/types'
+import { ComposeRunner } from './compose/runner'
 import { MANAGEMENT_TOOLS } from './management-tools'
-import { MEMBER_SERVER_NAME, MEMBER_WORKFLOW_TOOLS, WORKFLOW_TOOLS } from './workflow/tools'
+import { MEMBER_SERVER_NAME, MEMBER_COMPOSE_TOOLS, COMPOSE_TOOLS } from './compose/tools'
 export type { SwarmHooks, SwarmHookOptions, HookContext, HookDiagnostic, SwarmAssignment, AssignmentRevisionPin, DelegationSnapshot, TaskSnapshot, AssessmentSnapshot, TurnSnapshot, BeforeDelegateResult, Immutable } from './hooks'
 
 export { parseBeeProfile, type BeeProfile, type BeeProfileScope, type BeeProfileSource, type BeeProfileRegistration, type BeeProfileReference } from './profiles'
@@ -24,8 +24,13 @@ export type { BeeProfileReview } from './profile-review'
 export { parseModelGuidance, parseModelCatalog, type ModelGuidance, type SwarmModel, type SwarmBackendModelCatalog, type SwarmModelCatalog, type BeeExecutionSelection } from './models'
 export type { SwarmResultOptions, ResultDescriptor } from './results'
 export type { SwarmMailboxOptions, CompletionNotice } from './coordination/mailbox'
-export type { SwarmWorkflowRegistration, SwarmWorkflowOptions, SwarmWorkflowLimits, SwarmWorkflowRunContext } from './workflow/types'
-export { parseSwarmWorkflowOptions, parseSwarmWorkflowRegistration } from './workflow/types'
+export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext } from './compose/types'
+export { parseSwarmComposeOptions, parseSwarmComposeRegistration } from './compose/types'
+export type {
+  SwarmComposeRegistration as SwarmWorkflowRegistration, SwarmComposeOptions as SwarmWorkflowOptions,
+  SwarmComposeLimits as SwarmWorkflowLimits, SwarmComposeRunContext as SwarmWorkflowRunContext,
+} from './compose/types'
+export { parseSwarmComposeOptions as parseSwarmWorkflowOptions, parseSwarmComposeRegistration as parseSwarmWorkflowRegistration } from './compose/types'
 
 export interface SwarmAdapterOptions extends SwarmHookOptions {
   /** Initialized SDK Client. The caller owns it and releases it after the swarm client. */
@@ -56,8 +61,10 @@ export interface SwarmAdapterOptions extends SwarmHookOptions {
     onResult: (review: BeeProfileReview, context: HookContext) => void | Promise<void>
     feedback?: string
   }
-  /** Register workflow files executable by the host, the main agent and every bee. */
-  workflows?: SwarmWorkflowOptions
+  /** Register Compose tasks executable by the host, the main agent and members. */
+  compose?: SwarmComposeOptions
+  /** @deprecated Use compose. */
+  workflows?: SwarmComposeOptions
 }
 
 const capabilities: Capabilities = {
@@ -68,7 +75,7 @@ const capabilities: Capabilities = {
 
 export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter {
   const { backend } = options
-  const limits: SwarmLimits = { maxBees: 8, maxConcurrentTasks: 3, maxTasksPerTurn: 16, ...options.limits }
+  const limits: SwarmLimits = { maxBees: 8, maxConcurrentTasks: 3, maxTasksPerTurn: 16, settleTimeoutMs: 30_000, ...options.limits }
   for (const value of Object.values(limits)) if (!Number.isSafeInteger(value) || value < 1) throw new HarnessSdkError('SWARM_INVALID_LIMITS')
   // Validate before opening the bridge or borrowing native sessions; detach caller-owned options.
   const runtime = { results: options.results && { ...options.results }, mailbox: options.mailbox && { ...options.mailbox } }
@@ -85,7 +92,7 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
   const availableModels = modelInstructions(defaultBackend, [...memberBackends.keys()].map(key => ({ key, backend: backendFor(key) })))
   const reviewHooks = new HookRunner(options)
   const reviews = options.profileReview && new ProfileReviews(options.profileReview.onResult, options.profileReview.feedback, reviewHooks)
-  const workflows = parseSwarmWorkflowOptions(options.workflows)
+  const compose = parseSwarmComposeOptions(options.compose ?? options.workflows)
   if (options.profiles !== undefined && options.profileEntries !== undefined) throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'Use either profiles or profileEntries')
   const profiles = new BeeProfileRegistry(options.profileEntries ?? (options.profiles ?? []).map(profile => ({ profile })))
   let disposed = false
@@ -115,17 +122,18 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
         }
         catch (cause) { return { isError: true, content: [{ type: 'text' as const, text: `${sdkError(cause).code}: ${cause instanceof Error ? cause.message : 'SWARM_TOOL_FAILED'}` }] } }
       }
-      const runner = workflows ? new WorkflowRunner({ members, params, sink, options: workflows, resolveBackend: backendFor }) : undefined
-      if (runner) members.workflow = {
+      const defaultStepRole = memberBackends.has('workflow') && !memberBackends.has('compose') ? 'workflow' : 'compose'
+      const runner = compose ? new ComposeRunner({ members, params, sink, options: compose, resolveBackend: backendFor, defaultStepRole }) : undefined
+      if (runner) members.compose = {
         attachMemberServer: async beeId => bridges.create(
           (name, args, signal) => wrapTool(runner.memberCall(beeId, name, args, signal)),
-          { name: MEMBER_SERVER_NAME, tools: MEMBER_WORKFLOW_TOOLS }),
+          { name: MEMBER_SERVER_NAME, tools: MEMBER_COMPOSE_TOOLS, aliases: ['workflow_list', 'workflow_run', 'workflow_status', 'workflow_send'] }),
       }
       const bridge = await bridges.create((name, args, signal) => wrapTool(
-        runner && name.startsWith('workflow_') ? runner.callMain(name, args, signal) : members.call(name, args, signal)),
-        ...(workflows ? [{ tools: [...MANAGEMENT_TOOLS, ...WORKFLOW_TOOLS] }] : []))
+        runner && /^(compose|workflow)_/.test(name) ? runner.callMain(name, args, signal) : members.call(name, args, signal)),
+        ...(compose ? [{ tools: [...MANAGEMENT_TOOLS, ...COMPOSE_TOOLS], aliases: ['workflow_list', 'workflow_run', 'workflow_status'] }] : []))
       try {
-        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(profiles, [...memberBackends.keys()], instructions, availableModels, workflows?.registrations), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
+        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(profiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
         if (disposed) { await releaseSession(main); throw new HarnessSdkError('RUNTIME_DISPOSED') }
         const session = new SwarmSession(params, sink, capabilities, main, members, bridge, profiles, () => { sessions.delete(session) }, runner)
         sessions.add(session)

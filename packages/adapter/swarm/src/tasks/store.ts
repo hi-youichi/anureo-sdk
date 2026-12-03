@@ -17,7 +17,7 @@ export class TaskStore<T extends StoredTask> {
   private readonly currentIds = new Set<string>()
   private readonly pins = new Map<string, number>()
   private readonly turns: string[] = []
-  private readonly budgets = new Map<string, 'manual' | 'workflow'>()
+  private readonly budgets = new Map<string, 'manual' | 'compose'>()
   private turnId?: string
   private count = 0
   private waiters = 0
@@ -37,14 +37,14 @@ export class TaskStore<T extends StoredTask> {
   }
 
   checkCapacity() {
-    const runningManual = [...this.values()].filter(task => this.budgets.get(task.id) !== 'workflow' && task.state === 'running').length
+    const runningManual = [...this.values()].filter(task => this.budgets.get(task.id) !== 'compose' && task.state === 'running').length
     if (this.count >= this.limits.maxTasksPerTurn || runningManual >= this.limits.maxConcurrentTasks) {
       throw new HarnessSdkError('SWARM_TASK_LIMIT')
     }
   }
 
-  /** Workflow-budget admissions queue ahead of this store; their limits are enforced by the workflow runner. */
-  add(task: T, budget: 'manual' | 'workflow' = 'manual') {
+  /** Workflow-budget admissions queue ahead of this store; their limits are enforced by the Compose runner. */
+  add(task: T, budget: 'manual' | 'compose' = 'manual') {
     if (budget === 'manual') this.checkCapacity()
     if (task.turnId !== this.turnId || this.records.has(task.id)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
     this.records.set(task.id, task)

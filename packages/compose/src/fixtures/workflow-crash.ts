@@ -9,7 +9,7 @@ const originalRename = fs.rename
 // workflow.test.ts spawns a fresh process per crash point. Install the mock before
 // importing workflow so atomic publication uses the injected rename in this process.
 mock.module('node:fs/promises', () => ({ ...fs, rename: renameAtCrashBoundary }))
-const { workflow, agent } = await import('../index')
+const { runDurable, agent } = await import('../index')
 
 const adapter = createScriptedAdapter({
   async execute(call) {
@@ -26,7 +26,7 @@ const adapter = createScriptedAdapter({
 })
 const client = await createClient({ adapter, identity: { adapterId: 'scripted', runtimeConfigId: 'crash-fixture' } })
 try {
-  await workflow({ directory, name: 'crash-test', revision: '1', input: {}, runId: 'crashed',
+  await runDurable({ directory, name: 'crash-test', revision: '1', input: {}, runId: 'crashed',
     resumeFrom: phase === 'after-retry' ? 'source' : undefined }, async () => {
     if (phase === 'after-retry') {
       await agent('prefix', { client, cwd: directory })

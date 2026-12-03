@@ -1,10 +1,11 @@
 // Discovers workflow registrations from user and project .anureo/workflows/.
 import { readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { parseSwarmWorkflowRegistration, type SwarmWorkflowRegistration } from '@anureo/adapter-swarm'
+import { parseSwarmComposeRegistration, type SwarmComposeRegistration } from '@anureo/adapter-swarm'
 
-export interface DiscoveredWorkflow extends SwarmWorkflowRegistration {
+export interface DiscoveredWorkflow extends SwarmComposeRegistration {
   scope: 'user' | 'project'
   sourceFile: string
 }
@@ -12,11 +13,12 @@ export interface DiscoveredWorkflow extends SwarmWorkflowRegistration {
 const EXTENSIONS = ['.ts', '.js', '.mjs'] as const
 
 /** Load workflow files; project files override user files with the same id. */
-export async function loadSwarmWorkflows(cwd: string, homeDirectory?: string): Promise<DiscoveredWorkflow[]> {
+export async function loadSwarmWorkflows(cwd: string, homeDirectory = homedir()): Promise<DiscoveredWorkflow[]> {
   const found = new Map<string, DiscoveredWorkflow>()
-  const scopes: Array<{ scope: 'user' | 'project'; directory: string }> = homeDirectory === undefined
-    ? [{ scope: 'project', directory: join(cwd, '.anureo', 'workflows') }]
-    : [{ scope: 'user', directory: join(homeDirectory, '.anureo', 'workflows') }, { scope: 'project', directory: join(cwd, '.anureo', 'workflows') }]
+  const scopes = [
+    { scope: 'user', directory: join(homeDirectory, '.anureo', 'workflows') },
+    { scope: 'project', directory: join(cwd, '.anureo', 'workflows') },
+  ] as const
   for (const { scope, directory } of scopes) {
     let files: string[]
     try {
@@ -32,7 +34,7 @@ export async function loadSwarmWorkflows(cwd: string, homeDirectory?: string): P
       }
       const candidate = module.workflow ?? module.default
       if (candidate === undefined) continue
-      const registration = parseSwarmWorkflowRegistration(candidate)
+      const registration = parseSwarmComposeRegistration(candidate)
       found.set(registration.id, { ...registration, scope, sourceFile })
     }
   }

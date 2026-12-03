@@ -1,9 +1,9 @@
 import { createClient, HarnessSdkError, sdkError, type Client, type HarnessAdapter, type Session, type SessionEventSink } from '@anureo/sdk'
-import { createSwarmAdapter, type SwarmModelCatalog, type SwarmWorkflowOptions } from '@anureo/adapter-swarm'
+import { createSwarmAdapter, type SwarmModelCatalog, type SwarmComposeOptions } from '@anureo/adapter-swarm'
 import { attachInteractionCapture, clientInteractionCapture, type InteractionCapture } from './interaction-capture'
 
 /** A Host session owns the composed client and every isolated backend client. */
-export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, workflows?: SwarmWorkflowOptions, createBackend?: () => Client | Promise<Client>): Promise<Client> {
+export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, compose?: SwarmComposeOptions, createBackend?: () => Client | Promise<Client>): Promise<Client> {
   let swarm: HarnessAdapter | undefined
   let closing: Promise<void> | undefined
   let sink: SessionEventSink | undefined
@@ -86,7 +86,7 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
   })()
   try {
     if (capture && !createBackend) throw new Error('Captured Swarm sessions require an isolated backend factory')
-    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, workflows })
+    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, compose })
     const client = await createClient({
       adapter: { ...swarm, dispose, openSession: async (params, target) => {
         sink = target

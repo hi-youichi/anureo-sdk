@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ScriptedHarnessAdapter } from '@anureo/conformance'
 import { createClient } from '@anureo/sdk'
 import { WebSocket } from 'ws'
-import { createHarnessHost, createScopedHostDispatcher, type Principal } from '../src/index'
+import { createHarnessHost, createScopedHostDispatcher, type Principal, type RuntimeRegistration } from '../src/index'
 import { HarnessStore } from '../src/sqlite-bun'
 import { createHostWebSocket, listenHostWebSocket } from '../src/ws'
 import type { RpcNotification, RpcResponse } from '../src/rpc'
@@ -55,6 +55,31 @@ test('embedded WebSocket cleans up subscriptions registered by requests finishin
   await response
   expect(registrations.size).toBe(0)
   expect(sent).toHaveLength(1)
+})
+
+test('replacing a runtime and closing the host release their subagent readers once', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'anureo-host-readers-'))
+  const released: string[] = []
+  const registration = (name: string): RuntimeRegistration => ({
+    id: 'fake',
+    adapterId: 'scripted',
+    create: () => createClient({ adapter: new ScriptedHarnessAdapter(), identity: { adapterId: 'scripted', runtimeConfigId: 'fake' } }),
+    async disposeSubagentReader() { released.push(name) },
+  })
+  const initial = registration('initial')
+  const host = createHarnessHost({
+    store: new HarnessStore(join(directory, 'hx.sqlite')),
+    resolveWorkspace: () => directory,
+    authorize: () => true,
+    runtimes: [initial],
+  })
+  cleanups.push(() => host.close())
+  await host.refreshRuntimes([{ ...initial }])
+  expect(released).toEqual([])
+  await host.refreshRuntimes([registration('replacement')])
+  expect(released).toEqual(['initial'])
+  await host.close()
+  expect(released).toEqual(['initial', 'replacement'])
 })
 
 test('standalone WebSocket reaches the same durable, scoped list as the local Host API', async () => {

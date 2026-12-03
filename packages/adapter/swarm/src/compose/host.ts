@@ -1,4 +1,4 @@
-// Host-owned workflow turns: submit a /workflow directive and parse its result payload.
+// Existing SDK helpers send /workflow so they can also drive older hosts.
 import { HarnessSdkError, type Session } from '@anureo/sdk'
 
 function payloadOf(text: string | undefined): Record<string, unknown> | undefined {
@@ -18,6 +18,18 @@ async function directiveTurn(session: Session, input: string): Promise<Record<st
     throw new HarnessSdkError(error?.code ?? 'SWARM_WORKFLOW_FAILED', error?.message ?? 'The workflow run failed', false, error?.outcomeUnknown, payload as never)
   }
   return payload ?? { status: result.status }
+}
+
+export async function runSwarmCompose(session: Session, composeId: string, args?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return directiveTurn(session, `/compose run ${composeId}${args !== undefined ? ` ${JSON.stringify(args)}` : ''}`)
+}
+
+export async function resumeSwarmCompose(session: Session, composeId: string, runId: string): Promise<Record<string, unknown>> {
+  return directiveTurn(session, `/compose resume ${composeId} ${runId}`)
+}
+
+export async function listSwarmCompose(session: Session): Promise<Record<string, unknown>> {
+  return directiveTurn(session, '/compose list')
 }
 
 /** Run a registered workflow as one host-owned turn; the directive bypasses the main agent. */

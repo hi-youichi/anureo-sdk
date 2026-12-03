@@ -15,7 +15,8 @@ capabilities before using optional features such as fork, revert, or steering.
 
 ## Getting started
 
-The `0.3.0` API includes `createClient`, `Session`, `Turn`, and `@anureo/workflow`.
+The SDK exposes `createClient`, `Session`, and `Turn`. Anureo Compose is available
+as `@anureo/compose` starting with `0.3.17`.
 See the [changelog](CHANGELOG.md) for migration details from `0.2.0`.
 Use the source checkout below to run the examples.
 
@@ -70,16 +71,17 @@ submitted input. Use `session.events()` for streaming progress. The
 [SDK guide](packages/core/README.md) covers events, approvals, interruption,
 capability checks, and resource ownership.
 
-## Workflow
+## Anureo Compose
 
-`@anureo/workflow` provides composition and optional persistence for ordinary TypeScript functions:
+Anureo Compose combines agent calls in TypeScript, with optional checkpoints
+and replay of completed steps.
 
 | Primitive | Purpose |
 | --- | --- |
 | `agent(prompt, { client, cwd })` | Run a fresh Session and return text or typed Zod data, with designated failures as `null`. |
 | `parallel(tasks)` | Start callbacks concurrently, wait for all to settle, and return results in input order. |
 | `pipeline(items, ...stages)` | Advance each item independently through its sequential stages and return results in input order. |
-| `workflow(options, body)` | Persist a run ID and explicit step results, then recover compatible work with `resumeFrom`. |
+| `runDurable(options, body)` | Persist a run ID and journal agent calls, then recover compatible work with `resumeFrom`. |
 
 Direct `agent()` calls return `null` for designated confirmed terminal failures;
 other failures throw. Pass a Zod object as `schema` to infer structured results.
@@ -90,15 +92,17 @@ for adapter requirements, tool definitions and process lifecycle.
 Inside `parallel()` and `pipeline()`, callback failures become `null` at their
 original positions. A pipeline also skips an item's remaining stages on `null`.
 
-Start with the [workflow package guide](packages/workflow/README.md). The
+Start with the [Compose package guide](packages/compose/README.md). The
 [authoring guide](docs/workflow/SKILL.md) covers composition patterns and recovery;
 the [primitives reference](docs/workflow/README.md) documents parameters, results,
 and supported behavior, including differences from the Claude Code reference.
-The [persistence reference](docs/workflow/persistence.md) covers `run.step()` and failure recovery.
+The [persistence reference](docs/workflow/persistence.md) covers automatic
+checkpoints and failure recovery. For an existing installation, see the
+[migration guide](docs/workflow/migrate-to-compose.md).
 
 ## Packages
 
-Choose `@anureo/sdk` and an adapter for your backend. Add `@anureo/workflow` for
+Choose `@anureo/sdk` and an adapter for your backend. Add `@anureo/compose` for
 composition, or `@anureo/protocol` for direct access to the wire contract.
 
 | Package and guide | Purpose |
@@ -110,7 +114,7 @@ composition, or `@anureo/protocol` for direct access to the wire contract.
 | [@anureo/adapter-pi](packages/adapter/pi/README.md) | Pi coding agent, embedded in-process through its TypeScript SDK |
 | [@anureo/adapter-ahp](packages/adapter/ahp/README.md) | External AHP harnesses over stdio or WebSocket |
 | [@anureo/adapter-hermes](docs/hermes-adapter.md) | Hermes canonical gateway through ticketed local WebSocket |
-| [@anureo/workflow](packages/workflow/README.md) | Agent calls, parallel tasks, pipelines, and durable workflow steps |
+| [@anureo/compose](packages/compose/README.md) | Agent calls, parallel tasks, pipelines, and durable workflow steps |
 | [@anureo/code-review](docs/code-review-cli.md) | Module analysis and parallel code review with a CLI |
 | [@anureo/protocol](packages/protocol/README.md) | AHP v1 JSON Schema, TypeScript types, and validation |
 | [@anureo/conformance](packages/conformance/README.md) | Shared conformance tests and scripted fixtures |
@@ -118,15 +122,15 @@ composition, or `@anureo/protocol` for direct access to the wire contract.
 ## Examples
 
 Run these commands from the source checkout after installing dependencies.
-Every example uses a real backend and requires its credentials.
+Examples that use a real backend require its credentials.
 
 | Example | Command | Prerequisites and output |
 | --- | --- | --- |
 | [Greeting](examples/greeting.ts) | `bun run example` | Authenticated Codex CLI; streams a greeting. |
-| [Workflow](examples/workflow.ts) | `bun run example:workflow` | Authenticated Codex CLI; prints arithmetic agent inputs, outputs, and a checked summary. |
-| [Zod workflow](examples/workflow-structured.ts) | `bun run example:workflow-schema all` | Authenticated Codex and Claude CLIs; returns typed `{ sum: 42 }` from the same Zod schema. Select `codex` or `claude` to run one backend. |
-| [Tool structured workflow](examples/workflow-output-tools.ts) | `bun run example:workflow-tool-schema dsh` | Installed credentials for DSH, Hermes or Pi. Add `--session` to switch schemas sequentially on one SDK session. |
-| [Persistent workflow](examples/workflow-persistence.ts) | `bun run example:workflow-persistence [runId]` | Deterministic callbacks; saves a run ID and resumes completed steps without model requests. |
+| [Workflow](examples/workflow.ts) | `bun run example:compose` | Authenticated Codex CLI; prints arithmetic agent inputs, outputs, and a checked summary. |
+| [Zod workflow](examples/workflow-structured.ts) | `bun run example:compose-schema all` | Authenticated Codex and Claude CLIs; returns typed `{ sum: 42 }` from the same Zod schema. Select `codex` or `claude` to run one backend. |
+| [Tool structured workflow](examples/workflow-output-tools.ts) | `bun run example:compose-tool-schema dsh` | Installed credentials for DSH, Hermes or Pi. Add `--session` to switch schemas sequentially on one SDK session. |
+| [Persistent workflow](examples/workflow-persistence.ts) | `bun run example:compose-persistence [runId]` | Deterministic callbacks; saves a run ID and resumes completed steps without model requests. |
 | [Structured output](examples/structured-output.ts) | `bun run example:schema codex` | Authenticated Codex CLI; prints a parsed JSON result for `17 + 25`. Use `claude` for Claude, or omit the argument to run both backends. |
 | [DSH over ACP](examples/dsh.ts) | `bun run example:dsh` | DSH 0.2.2+ on PATH, Node.js 24.9+ for DSH, and configured DSH credentials; streams a reply and handles per-call approvals. |
 | [Hermes gateway](examples/hermes.ts) | `bun run example:hermes` | Configured Hermes with canonical gateway attach (v0.23.1 contract); runs arithmetic through the selected profile. See the [verification scope](docs/hermes-adapter.md#requirements-and-verification). |

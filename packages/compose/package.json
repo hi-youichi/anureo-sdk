@@ -1,0 +1,40 @@
+{
+  "name": "@anureo/compose",
+  "version": "0.3.17",
+  "description": "Compose agent calls in TypeScript with optional durable runs",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hi-youichi/anureo-sdk.git",
+    "directory": "packages/compose"
+  },
+  "homepage": "https://github.com/hi-youichi/anureo-sdk/tree/main/packages/compose#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --pretty false",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "@anureo/sdk": "workspace:*",
+    "@anureo/protocol": "workspace:*",
+    "ajv": "8.20.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@anureo/conformance": "workspace:*",
+    "@anureo/adapter-claude": "workspace:*",
+    "@anureo/adapter-codex": "workspace:*",
+    "@anureo/adapter-acp": "workspace:*",
+    "@anureo/adapter-pi": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

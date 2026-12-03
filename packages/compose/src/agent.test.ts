@@ -7,7 +7,7 @@ import type { FakeAdapterOptions } from '@anureo/conformance'
 import type { HarnessError } from '@anureo/protocol'
 import { HarnessSdkError, type Client, type SessionEventSink } from '@anureo/sdk'
 import { z } from 'zod'
-import { agent, parallel, pipeline, workflow, type AgentOptions } from './index'
+import { agent, parallel, pipeline, runDurable, type AgentOptions } from './index'
 import { createFixture } from './test-helpers'
 
 const clients: Client[] = []
@@ -80,7 +80,7 @@ test('journaled execution and replay use the options captured at invocation', as
     client, cwd: run.directory, model: 'original', permissionMode: 'original',
     schema: z.object({ count: z.number() }),
   }
-  const first = await workflow(run, () => {
+  const first = await runDurable(run, () => {
     const options: AgentOptions = { ...initial }
     const result = agent('{"count":3}', options)
     Object.assign(options, {
@@ -91,7 +91,7 @@ test('journaled execution and replay use the options captured at invocation', as
   })
   expect(first.result).toEqual({ count: 3 })
   expect(adapter.opened[0]).toMatchObject({ cwd: run.directory, model: 'original', permissionMode: 'original' })
-  const resumed = await workflow({ ...run, resumeFrom: first.runId }, () =>
+  const resumed = await runDurable({ ...run, resumeFrom: first.runId }, () =>
     agent('{"count":3}', { ...initial, wait: { associationMs: 1, resultMs: 1 } }))
   expect(resumed.result).toEqual({ count: 3 })
   expect(adapter.opened).toHaveLength(1)
@@ -179,7 +179,7 @@ test('a failed terminal journal write preserves the uncertain error for the agen
     throw new HarnessSdkError('RECEIPT_LOST', 'receipt lost', false, true)
   } })
   let caught: unknown
-  await expect(workflow(run, async () => {
+  await expect(runDurable(run, async () => {
     try { await agent('send once', { client, cwd: run.directory }) }
     catch (cause) { caught = cause }
     return 'caught'
@@ -293,7 +293,7 @@ test('schema preflight rejects before opening, while absent backend support rele
 test('a caught schema preflight failure leaves the workflow incomplete', async () => {
   const run = await workflowOptions()
   const { client, adapter } = await fixture()
-  const outcome = await workflow(run, () => parallel([
+  const outcome = await runDurable(run, () => parallel([
     () => agent('invalid', { client, cwd: run.directory, schema: z.object({ count: z.coerce.number() }) }),
   ]))
   expect(outcome).toMatchObject({ status: 'incomplete', result: [null] })
@@ -382,7 +382,7 @@ test('journaled drops retain their reason codes and still return null', async ()
   const blocked = await fixture({ onOpen: async () => {
     throw new HarnessSdkError('AGENT_STARTUP_BLOCKED', 'blocked', false, false, { workflowDisposition: 'startup_blocked' })
   } })
-  const result = await workflow(run, () => parallel([
+  const result = await runDurable(run, () => parallel([
     () => agent('limited', { client: limited.client, cwd: run.directory }),
     () => agent('blocked', { client: blocked.client, cwd: run.directory }),
   ]))

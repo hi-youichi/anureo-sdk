@@ -18,7 +18,7 @@ export interface JournaledCall {
 }
 
 /**
- * Execute one journaled workflow step. Inside a workflow() body the call is
+ * Execute one journaled workflow step. Inside a runDurable() body the call is
  * memoized by prompt plus canonical options and chained onto the run journal;
  * outside a body it executes unbundled. Journal semantics follow AgentJournal:
  * keys reserve in invocation order, replay serves isolated saved results, and a

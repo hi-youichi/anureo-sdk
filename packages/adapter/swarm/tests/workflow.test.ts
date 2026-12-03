@@ -1,14 +1,15 @@
 import { expect, test } from 'bun:test'
 import { createClient, HarnessSdkError, type Client, type HarnessAdapter, type SessionMethod } from '@anureo/sdk'
 import { AHP_PROTOCOL_CONTRACT, type AhpRequestMap, type AhpResultMap, type Capabilities, type SessionOpenParams } from '@anureo/protocol'
-import { createSwarmAdapter, parseSwarmWorkflowOptions } from '../src'
-import { beer } from '../src/workflow'
+import { createSwarmAdapter, parseSwarmComposeOptions } from '../src'
+import { beer } from '../src/compose'
 import { agent, parallel } from '@anureo/workflow'
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { mkdtemp, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
 
 const cwd = process.cwd()
 
@@ -75,7 +76,10 @@ const management = (params: SessionOpenParams) => {
   return config
 }
 
-async function withMcp(config: { url: string; headers?: Record<string, string> }, body: (call: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<void>) {
+async function withMcp(config: { url: string; headers?: Record<string, string> }, body: (
+  call: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  listTools: () => Promise<string[]>,
+) => Promise<void>) {
   const client = new McpClient({ name: 'workflow-test', version: '1' })
   await client.connect(new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: config.headers } }))
   try {
@@ -84,12 +88,12 @@ async function withMcp(config: { url: string; headers?: Record<string, string> }
       const text = (result.content as { type: string; text?: string }[]).find(block => block.type === 'text')?.text ?? ''
       if (result.isError) throw new Error(text)
       return JSON.parse(text) as Record<string, unknown>
-    })
+    }, async () => (await client.listTools()).tools.map(tool => tool.name))
   } finally { await client.close() }
 }
 
-const swarmClient = (backend: Client, workflows: Parameters<typeof createSwarmAdapter>[0]['workflows']) =>
-  createClient({ adapter: createSwarmAdapter({ backend, workflows }), identity: { adapterId: 'swarm', runtimeConfigId: 'workflow-test' } })
+const swarmClient = (backend: Client, compose: Parameters<typeof createSwarmAdapter>[0]['compose']) =>
+  createClient({ adapter: createSwarmAdapter({ backend, compose }), identity: { adapterId: 'swarm', runtimeConfigId: 'workflow-test' } })
 
 test('host directive runs workflow steps as bees with journaled results and nested items', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'swarm-workflow-'))
@@ -116,7 +120,7 @@ test('host directive runs workflow steps as bees with journaled results and nest
   expect(tasks).toEqual(['first step 7', 'second step'])
   const subagents = result.items.filter(item => item.type === 'subagent')
   expect(subagents).toHaveLength(2)
-  expect(subagents.every(item => (item as { extensions?: { swarm?: { workflow?: { runId: string; depth: number } } } }).extensions?.swarm?.workflow?.runId === payload.runId)).toBe(true)
+  expect(subagents.every(item => (item as { extensions?: { swarm?: { compose?: { runId: string; depth: number } } } }).extensions?.swarm?.compose?.runId === payload.runId)).toBe(true)
   expect((await readdir(join(directory, payload.runId))).sort()).toEqual(['journal.json', 'result.json', 'run.json'])
   await client.dispose()
 })
@@ -204,7 +208,7 @@ test('resume replays journaled steps without new member submissions', async () =
   const backend = await fixture(echoTask(tasks))
   const registration = {
     id: 'alpha', description: 'Single step', revision: '1',
-    run: async (_args: Record<string, never>, ctx: import('../src/workflow/types').SwarmWorkflowRunContext) => ({ a: await beer('alpha', { client: ctx.client, cwd: ctx.cwd }) }),
+    run: async (_args: Record<string, never>, ctx: import('../src/compose/types').SwarmComposeRunContext) => ({ a: await beer('alpha', { client: ctx.client, cwd: ctx.cwd }) }),
   }
   const client = await swarmClient(backend.client, { registrations: [registration], journalDirectory: directory })
   const session = await client.sessions.create({ cwd })
@@ -212,10 +216,20 @@ test('resume replays journaled steps without new member submissions', async () =
   const firstPayload = JSON.parse(first.text!) as { runId: string; result: string }
   expect(JSON.parse(firstPayload.result)).toEqual({ a: 'done: alpha' })
   expect(tasks).toEqual(['alpha'])
-  const resumed = await (await session.submit({ input: `/workflow resume alpha ${firstPayload.runId}` })).result({ timeoutMs: null })
-    const resumePayload = JSON.parse(resumed.text!) as { runId: string; result: string; steps: { started: number; settled: number } }
-  expect(resumePayload.runId).toBe(firstPayload.runId)
-  expect(JSON.parse(resumePayload.result)).toEqual({ a: 'done: alpha' })
+  const firstItem = first.items.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+  expect(firstItem?.status).toBe('completed')
+  const seen = new Set([firstItem?.id])
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const resumed = await (await session.submit({ input: `/compose resume alpha ${firstPayload.runId}` })).result({ timeoutMs: null })
+    const resumePayload = JSON.parse(resumed.text!)
+    expect(resumePayload).toMatchObject({ runId: firstPayload.runId, composeId: 'alpha', steps: { started: 0, settled: 0 } })
+    expect(JSON.parse(resumePayload.result)).toEqual({ a: 'done: alpha' })
+    expect(resumed.items.filter(item => item.type === 'subagent')).toHaveLength(0)
+    const card = resumed.items.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+    expect(card).toMatchObject({ status: 'completed', extensions: { swarm: { compose: { steps: { started: 0 } } } } })
+    expect(seen.has(card?.id)).toBe(false)
+    seen.add(card?.id)
+  }
   // The journal replayed the step: no new member submission happened.
   expect(tasks).toEqual(['alpha'])
   await client.dispose()
@@ -264,28 +278,32 @@ test('member-triggered runs nest under the triggering task through the member se
     expect(result.status).toBe('completed')
   const payload = JSON.parse(result.text!) as { result: string }
   expect(JSON.parse(payload.result).trigger).toBe('child said done: child step 1')
-  const subagents = result.items.filter(item => item.type === 'subagent') as unknown as Array<{ id: string; parentItemId?: string; extensions?: { swarm?: { workflow?: { runId: string; depth: number } } } }>
+  const subagents = result.items.filter(item => item.type === 'subagent') as unknown as Array<{ id: string; parentItemId?: string; extensions?: { swarm?: { compose?: { runId: string; depth: number } } } }>
   expect(subagents).toHaveLength(2)
-  const parentItem = subagents.find(item => item.extensions?.swarm?.workflow?.depth === 0)!
-  const childItem = subagents.find(item => item.extensions?.swarm?.workflow?.depth === 1)!
+  const parentItem = subagents.find(item => item.extensions?.swarm?.compose?.depth === 0)!
+  const childItem = subagents.find(item => item.extensions?.swarm?.compose?.depth === 1)!
   expect(parentItem).toBeDefined()
   expect(childItem).toBeDefined()
   expect(childItem.parentItemId).toBe(parentItem.id)
   await client.dispose()
 })
 
-test('main agent starts and polls workflows through the anureo-swarm tools', async () => {
+test('a conversational turn starts and polls a Compose run and publishes its ordered activity', async () => {
   const tasks: string[] = []
   const backend = await fixture(async (input, _structured, _prior, params) => {
-    if (input.includes('run the workflow now')) {
+    if (input.includes('review the change')) {
       const config = management(params)
       let summary = ''
       try {
-        await withMcp(config, async call => {
-          const list = await call('workflow_list') as { workflows: Array<{ id: string }> }
-          expect(list.workflows.map(workflow => workflow.id)).toEqual(['single'])
-          const started = await call('workflow_run', { workflowId: 'single', args: { q: 42 } }) as { runId: string }
-          const status = await call('workflow_status', { runId: started.runId, timeoutMs: 15000 }) as { status: string; result?: string; error?: unknown }
+        await withMcp(config, async (call, listTools) => {
+          const names = await listTools()
+          expect(names.filter(name => /^(compose|workflow)_/.test(name))).toEqual(['compose_list', 'compose_run', 'compose_status'])
+          expect(await call('compose_list')).toMatchObject({ composes: [{ id: 'single', argsSchema: { type: 'object', required: ['q'] } }] })
+          expect(await call('workflow_list')).toEqual({ workflows: [{ id: 'single', description: 'Single step', revision: '1' }] })
+          const started = await call('compose_run', { composeId: 'single', args: { q: 42 } }) as { runId: string }
+          expect(started).toMatchObject({ composeId: 'single', status: 'running' })
+          const status = await call('compose_status', { runId: started.runId, timeoutMs: 15000 }) as { status: string; result?: string; error?: unknown }
+          expect(await call('workflow_status', { runId: started.runId })).toMatchObject({ workflowId: 'single', status: 'completed' })
           if (status.status !== 'completed') throw new Error(`run ${status.status}: ${JSON.stringify(status.error)}`)
           summary = JSON.parse(status.result!).answer
         })
@@ -298,14 +316,29 @@ test('main agent starts and polls workflows through the anureo-swarm tools', asy
   })
   const client = await swarmClient(backend.client, {
     registrations: [{
-      id: 'single', description: 'Single step', revision: '1',
+      id: 'single', description: 'Single step', revision: '1', argsSchema: z.object({ q: z.number() }),
       run: async (args: { q: number }, ctx) => ({ answer: await beer(`answer ${args.q}`, { client: ctx.client, cwd: ctx.cwd }) }),
     }],
   })
   const session = await client.sessions.create({ cwd })
-  const result = await (await session.submit({ input: 'Please run the workflow now and report.' })).result({ timeoutMs: null })
-    expect(result.status).toBe('completed')
+  const events = [] as import('@anureo/protocol').AhpEvent[]
+  const read = (async () => {
+    for await (const event of session.events()) {
+      events.push(event)
+      if (event.type === 'turn/completed') break
+    }
+  })()
+  const result = await (await session.submit({ input: 'Please review the change and report.' })).result({ timeoutMs: null })
+  await read
+  expect(result.status).toBe('completed')
   expect(result.text).toContain('main saw done: answer 42')
+  const card = result.items.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+  expect(card).toMatchObject({ status: 'completed', extensions: { swarm: { compose: { composeId: 'single', steps: { started: 1, settled: 1, queued: 0 } } } } })
+  expect(result.items.find(item => item.type === 'subagent')).toMatchObject({ extensions: { swarm: { compose: { runItemId: card?.id } } } })
+  const activity = events.filter(event =>
+    (event.type === 'item/started' || event.type === 'item/completed') && event.payload.item.id === card?.id
+      || event.type === 'item/delta' && event.payload.itemId === card?.id)
+  expect(activity.map(event => event.type)).toEqual(['item/started', 'item/delta', 'item/delta', 'item/delta', 'item/completed'])
   await client.dispose()
 })
 
@@ -321,8 +354,38 @@ test('invalid directives and unknown workflows fail the turn explicitly', async 
   expect((unknown as { error?: { code?: string } }).error?.code).toBe('SWARM_UNKNOWN_WORKFLOW')
   // Options parse rejects duplicates and unknown limit types.
   const code = (fn: () => unknown) => { try { fn() } catch (cause) { return (cause as { code?: string }).code } }
-  expect(code(() => parseSwarmWorkflowOptions({ registrations: [] }))).toBe('SWARM_INVALID_WORKFLOW')
-  expect(code(() => parseSwarmWorkflowOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }, { id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }] }))).toBe('SWARM_INVALID_WORKFLOW')
-  expect(code(() => parseSwarmWorkflowOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }], maxConcurrentSteps: 0 }))).toBe('SWARM_INVALID_WORKFLOW')
+  expect(code(() => parseSwarmComposeOptions({ registrations: [] }))).toBe('SWARM_INVALID_WORKFLOW')
+  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }, { id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }] }))).toBe('SWARM_INVALID_WORKFLOW')
+  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }], maxConcurrentSteps: 0 }))).toBe('SWARM_INVALID_WORKFLOW')
   await client.dispose()
 })
+
+test('interrupt and close signal a Compose body before waiting for it to settle', async () => {
+  for (const stop of ['interrupt', 'close'] as const) {
+    const ready = Promise.withResolvers<void>()
+    const backend = await fixture(echoTask([]))
+    const client = await swarmClient(backend.client, { registrations: [{
+      id: 'hold', description: 'Wait for cancellation', revision: '1',
+      async run(_args, { signal }) {
+        const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        ready.resolve()
+        await stopped
+        return 'stopped'
+      },
+    }] })
+    try {
+      const session = await client.sessions.create({ cwd })
+      const turn = await session.submit({ input: '/compose run hold' })
+      await ready.promise
+      if (stop === 'interrupt') await turn.interrupt()
+      else await session.close()
+      const result = await turn.result({ timeoutMs: 3000 })
+      expect(result.status).toBe('interrupted')
+      expect(result.items.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run'))
+        .toMatchObject({ status: 'interrupted', extensions: { swarm: { compose: { status: 'interrupted' } } } })
+    } finally {
+      await client.dispose()
+      await backend.client.dispose()
+    }
+  }
+}, 15_000)

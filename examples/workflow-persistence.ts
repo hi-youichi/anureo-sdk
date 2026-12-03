@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { createClient } from '@anureo/sdk'
 import { createScriptedAdapter } from '@anureo/conformance'
 import { z } from 'zod'
-import { agent, pipeline, workflow } from '@anureo/workflow'
+import { agent, pipeline, runDurable } from '@anureo/compose'
 
 const schema = z.strictObject({ answer: z.string() })
 const adapter = createScriptedAdapter()
@@ -25,7 +25,7 @@ try {
   }
 
   // Resume runs this body again so the journal can match each agent call in invocation order.
-  const result = await workflow({
+  const result = await runDurable({
     name: 'agent-journal', revision: '1', directory: resolve('.anureo/workflows'),
     input: { questions: ['Map the modules.', 'List risky files.'] },
     resumeFrom: process.argv[2],

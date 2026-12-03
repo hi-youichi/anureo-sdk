@@ -53,7 +53,7 @@ Use `resolveCodexProfile(version)` and `codexCapabilities(version)` to inspect t
 
 | Entry | Contents |
 |---|---|
-| `@anureo/adapter-codex` | `createCodexAdapter`, `CodexNativeAdapter` (the factory result implementation), `CodexAdapterOptions`, `CodexProfile`, `resolveCodexProfile`, `codexCapabilities`, `createCodexCatalogSession`, `CodexModel`, `CodexThreadSummary`, `CodexThreadListParams`, `CodexThreadPage`, `CodexJsonlClient`, `CodexRpcError`, `mapItems`, `mapUsage` |
+| `@anureo/adapter-codex` | `createCodexAdapter`, `CodexNativeAdapter` (the factory result implementation), `CodexAdapterOptions`, `CodexProfile`, `resolveCodexProfile`, `codexCapabilities`, `createCodexCatalogSession`, `CodexModel`, `CodexThreadSummary`, `CodexThreadListParams`, `CodexThreadPage`, `CodexJsonlClient`, `CodexRpcError`, `mapItems`, `mapUsage`, `createCodexSubagentReader`, `readCodexSubagentHistory`, `CodexSubagentHistory`, `CodexSubagentHistoryParams` |
 | `@anureo/adapter-codex/jsonl` | The low-level JSONL client over the child process |
 | `@anureo/adapter-codex/mapping` | Native record → AHP item/usage mapping helpers |
 | `@anureo/adapter-codex/catalog` | Model catalog session (`createCodexCatalogSession`) |
@@ -72,6 +72,7 @@ Use `resolveCodexProfile(version)` and `codexCapabilities(version)` to inspect t
 | [`src/jsonl.ts`](src/jsonl.ts) | Implements the `./jsonl` entry: request correlation, server requests and stdio connection cleanup. |
 | [`src/mapping.ts`](src/mapping.ts), [`src/usage.ts`](src/usage.ts), [`src/file-changes.ts`](src/file-changes.ts) | Implement item, usage and file-change projections; `./mapping` exposes the mapping helpers. |
 | [`src/catalog.ts`](src/catalog.ts), [`src/models.ts`](src/models.ts), [`src/account.ts`](src/account.ts) | Own the `./catalog` query lifecycle and model/account projections. |
+| [`src/subagent-reader.ts`](src/subagent-reader.ts), [`src/subagent-history.ts`](src/subagent-history.ts) | Own reusable child-thread connections, verify native spawn edges and project paginated child history. |
 | [`src/profile.ts`](src/profile.ts), [`src/version.ts`](src/version.ts), [`src/settings.ts`](src/settings.ts) | Select native behavior profiles, probe executable versions and translate session settings. |
 | [`protocol/`](protocol/), [`scripts/protocol-check.ts`](scripts/protocol-check.ts) | Retain and verify pinned native schemas and their provenance. |
 
@@ -90,6 +91,10 @@ Codex spawns subagent threads from the model through collab tools (there is no c
 Session metadata exposes the same linkage on opened and resumed threads via `snapshot.metadata.extensions` (`parentThreadId`, `agentNickname`, `agentRole`, `forkedFromId`, `nativeSource`). Resumed child threads keep Codex's paginated-history semantics: their history contains only their own turns.
 
 Late native completions (`subAgentActivity` `completed` arriving after the spawning turn completed) keep their original turn attribution; the core admits them as late completions of tracked items instead of rejecting the event stream.
+
+Hosts that repeatedly read child threads can create one `createCodexSubagentReader(options)` per runtime configuration. `reader.listThreads({ cwd, parentThreadId })` and `reader.readHistory({ cwd, parentThreadId, threadId, cursor })` reuse a read-only connection within a working directory. The host authorizes the parent session before calling the reader. Each history page verifies the native parent-child relation and binds the next cursor to those identities. `readCodexSubagentHistory(options, params)` provides the same history read for one-off callers.
+
+The reader opens connections on demand, releases them after 60 seconds idle and retains up to eight working-directory connections by default. Await `reader.dispose()` when the runtime configuration is replaced or the host shuts down.
 
 ## Native hook events
 

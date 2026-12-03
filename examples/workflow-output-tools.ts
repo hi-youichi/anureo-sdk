@@ -9,7 +9,7 @@ import { createClient, type Client } from '@anureo/sdk'
 import { createDshAcpAdapter } from '@anureo/adapter-acp'
 import { createHermesAdapter } from '@anureo/adapter-hermes'
 import { createPiAdapter } from '@anureo/adapter-pi'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 import type { JsonSchema } from '@anureo/protocol'
 import { submitCompleted } from './submit-completed'
 

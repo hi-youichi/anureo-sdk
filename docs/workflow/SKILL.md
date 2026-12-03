@@ -1,16 +1,16 @@
 ---
-name: workflow-authoring
-description: Author ordinary TypeScript workflows with Anureo's agent, parallel, pipeline, and optional durable workflow primitive, explicit Clients, and business-owned validation.
+name: compose-authoring
+description: Combine agent calls in TypeScript with Anureo Compose, explicit Clients, and optional durable runs.
 ---
 
-# Workflow authoring reference
+# Anureo Compose authoring reference
 
-An Anureo workflow is an ordinary TypeScript function that coordinates independent
+Anureo Compose uses ordinary TypeScript functions to coordinate independent
 agent sessions and application code. Import `agent`, `parallel`, and `pipeline`
-from `@anureo/workflow`, pass an initialized SDK Client and working directory,
+from `@anureo/compose`, pass an initialized SDK Client and working directory,
 and await the function's result.
-For durable execution identity and explicit step checkpoints, wrap the function
-with optional `workflow()`. See the [persistence contract](persistence.md).
+Wrap the function with `runDurable()` to give the run a durable identity and
+checkpoint agent calls automatically. See the [persistence contract](persistence.md).
 
 This guide describes the current workspace implementation. The [agent contract](README.md#agent) documents supported options, Zod output
 constraints and differences from Claude Code's host.
@@ -34,7 +34,7 @@ workflow can call another workflow through an ordinary function import.
 
 ```ts
 import type { Client } from '@anureo/sdk'
-import { agent, parallel, pipeline, type AgentOptions } from '@anureo/workflow'
+import { agent, parallel, pipeline, type AgentOptions } from '@anureo/compose'
 
 const options = {
   client, // An initialized Client supplied by the caller.
@@ -73,7 +73,7 @@ requests. Run it from the repository root with a TypeScript runner such as Bun.
 ```ts
 import { createClient, type Client } from '@anureo/sdk'
 import { createCodexAdapter } from '@anureo/adapter-codex'
-import { agent, pipeline } from '@anureo/workflow'
+import { agent, pipeline } from '@anureo/compose'
 
 async function reviewFiles(client: Client, cwd: string, files: readonly string[]) {
   const options = {
@@ -101,7 +101,7 @@ const client = await createClient({
   identity: { adapterId: 'codex', runtimeConfigId: 'workflow-review' },
 })
 try {
-  const files = ['packages/workflow/src/parallel.ts', 'packages/workflow/src/pipeline.ts']
+  const files = ['packages/compose/src/parallel.ts', 'packages/compose/src/pipeline.ts']
   console.log(await reviewFiles(client, process.cwd(), files))
 } finally {
   await client.dispose()
@@ -130,7 +130,7 @@ all their work settles; pipeline independence applies between item stages.
 The following function deliberately waits for both perspectives before synthesis:
 
 ```ts
-import { agent, parallel, type AgentOptions } from '@anureo/workflow'
+import { agent, parallel, type AgentOptions } from '@anureo/compose'
 
 export async function compareApproaches(task: string, options: AgentOptions) {
   const drafts = await parallel([
@@ -173,7 +173,7 @@ return type from that schema:
 
 ```ts
 import { z } from 'zod'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 
 const result = await agent('List issues in the authentication module.', {
   client,
@@ -241,7 +241,7 @@ Use these patterns in proportion to the requested depth and cost:
 
 For loops, define an application-owned stopping condition such as a maximum
 number of rounds or an explicit work list. If a bound is reached, report remaining
-work. `@anureo/workflow` supplies no token-budget counter. Majority votes can help
+work. `@anureo/compose` supplies no token-budget counter. Majority votes can help
 prioritize evidence; agreement alone does not verify a claim.
 
 ## Progress, persistence, and recovery
@@ -252,7 +252,7 @@ attributable. For per-agent events or usage, use the SDK Session/Turn APIs direc
 the workflow `agent()` returns only final text or validated Zod data, or `null`.
 
 The application owns script files, arguments, Clients and business validation.
-Optional `workflow()` manages a durable run ID and an automatic agent-call
+Optional `runDurable()` manages a durable run ID and an automatic agent-call
 journal: every `agent()` call inside the body is checkpointed by its chained
 prompt-and-options key, and resume reuses the longest unchanged call prefix
 without opening sessions. Prompts must be deterministic for identical input and
@@ -277,8 +277,8 @@ to repeat; prior calls with unknown outcomes require reconciliation on resume.
   results from both Codex and Claude using the same schema.
 - [Persistence example](../../examples/workflow-persistence.ts): run IDs and agent
   journal replay with a scripted backend and no model calls.
-- [Package guide](../../packages/workflow/README.md): supported interface and
+- [Package guide](../../packages/compose/README.md): supported interface and
   resource ownership.
-- [agent implementation](../../packages/workflow/src/agent.ts),
+- [agent implementation](../../packages/compose/src/agent.ts),
   [parallel contract](README.md#parallel), and [pipeline contract](README.md#pipeline): exact
   current behavior and composition edge cases.

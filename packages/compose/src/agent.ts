@@ -17,7 +17,7 @@ import { canonicalJson, type JsonValue } from './persistence/json'
  * RESOURCE_RELEASE_FAILED. The caller decides whether to retry or request interruption through
  * the SDK. Agent submits at most once per call. Session release ends local observation and can
  * leave native execution running.
- * Inside workflow(), reserve cache keys in invocation order and reuse eligible saved results on
+ * Inside runDurable(), reserve cache keys in invocation order and reuse eligible saved results on
  * resume without opening a session. A journal miss awaits publication of its started record before
  * dispatch and its terminal record before returning a result. Checkpoint failures reject. A saved
  * failure with an unknown outcome at the same key rejects with WORKFLOW_RECONCILIATION_REQUIRED.

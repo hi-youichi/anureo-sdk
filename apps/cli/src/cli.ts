@@ -2,9 +2,8 @@
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
+import { version } from '../package.json'
 import { runTurn, BACKEND_HARNESSES, SANDBOX_VALUES, supportsSandbox, type RunOptions, type Sandbox, type OutputMode } from './run'
-
-const VERSION = '0.2.0'
 
 /** Usage printed by runCli; kept in one place so help and validation stay aligned. */
 const help = `Usage: anureo [options] [prompt]     # prompt omitted or "-" reads stdin
@@ -25,8 +24,8 @@ Options:
   --output <mode>        stream (default) | result (one final JSON object)
   --review-profile       Fork completed fixed bees to propose profile improvements (swarm)
   --review-feedback <text>  Enable profile review and include user feedback
-  --workflow <id>        Run a registered .anureo/workflows/ file as a host turn; prompt becomes its JSON args (swarm)
-  --resume-workflow <runId>  Resume an interrupted workflow run from its journal (swarm)
+  --compose <id>         Run a registered Compose task with optional JSON args (swarm)
+  --resume-compose <id> <runId>  Resume a registered Compose task from its journal (swarm)
   --verbose              CLI diagnostics on stderr (default: silent)
   -h, -V                 Show help / version
 
@@ -58,25 +57,29 @@ export async function runCli(args: string[], dependencies: CliDependencies = {})
     return 2
   }
   if (parsed.kind === 'help') { out(help); return 0 }
-  if (parsed.kind === 'version') { out(`${VERSION}\n`); return 0 }
+  if (parsed.kind === 'version') { out(`${version}\n`); return 0 }
 
   let prompt = dependencies.prompt ?? parsed.prompt
-  if (parsed.resumeWorkflow !== undefined) {
-    // Resume takes the source run ID verbatim; workflow args live in the source journal.
-    prompt = `/workflow resume ${parsed.resumeWorkflow!} ${prompt ?? ''}`.trimEnd()
-  } else if (parsed.workflow !== undefined) {
-    let argsText = '{}'
-    if (prompt?.trim()) {
-      try {
-        const candidate: unknown = JSON.parse(prompt)
-        if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) throw new Error('not an object')
-        argsText = prompt
-      } catch {
-        err('anureo: with --workflow, the prompt or stdin must be a JSON args object\n')
-        return 2
-      }
+  if (parsed.compose?.kind === 'resume') {
+    const runId = parsed.compose.flag === '--resume-workflow' ? prompt?.trim() : parsed.compose.runId
+    if (!runId || !/^\S+$/.test(runId)) {
+      err(`anureo: ${parsed.compose.flag} requires <id> <runId>\n`)
+      return 2
     }
-    prompt = `/workflow run ${parsed.workflow} ${argsText}`
+    const command = parsed.compose.flag === '--resume-workflow' ? '/workflow' : '/compose'
+    prompt = `${command} resume ${parsed.compose.id} ${runId}`
+  } else if (parsed.compose?.kind === 'run') {
+    if (prompt === '-') prompt = await readStdin()
+    const argsText = prompt?.trim() ? prompt : '{}'
+    try {
+      const candidate: unknown = JSON.parse(argsText)
+      if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) throw new Error('not an object')
+    } catch {
+      err(`anureo: with ${parsed.compose.flag}, the prompt or stdin must be a JSON args object\n`)
+      return 2
+    }
+    const command = parsed.compose.flag === '--workflow' ? '/workflow' : '/compose'
+    prompt = `${command} run ${parsed.compose.id} ${argsText}`
   }
   if (!prompt || prompt === '-') prompt = await readStdin()
   if (!prompt?.trim()) { err('anureo: a prompt argument or piped stdin is required\n'); return 2 }
@@ -110,9 +113,14 @@ export async function runCli(args: string[], dependencies: CliDependencies = {})
 }
 
 /** Validated parse outcome; help/version bypass run-only validation. */
+type ComposeCommand =
+  | { kind: 'run'; flag: '--compose' | '--workflow'; id: string }
+  | { kind: 'resume'; flag: '--resume-compose'; id: string; runId: string }
+  | { kind: 'resume'; flag: '--resume-workflow'; id: string }
+
 type Parsed =
   | { kind: 'help' } | { kind: 'version' }
-  | { kind: 'run'; harness: RunOptions['harness']; command?: string; harnessArgs?: string[]; cd?: string; model?: string; resume?: string; sandbox?: Sandbox; schemaPath?: string; output: OutputMode; reviewProfile: boolean; reviewFeedback?: string; verbose: boolean; workflow?: string; resumeWorkflow?: string; prompt?: string }
+  | { kind: 'run'; harness: RunOptions['harness']; command?: string; harnessArgs?: string[]; cd?: string; model?: string; resume?: string; sandbox?: Sandbox; schemaPath?: string; output: OutputMode; reviewProfile: boolean; reviewFeedback?: string; verbose: boolean; compose?: ComposeCommand; prompt?: string }
 
 function parseInput(args: string[]): Parsed {
   const { values, positionals } = parseArgs({
@@ -129,6 +137,8 @@ function parseInput(args: string[]): Parsed {
       sandbox: { type: 'string' },
       schema: { type: 'string' },
       output: { type: 'string' },
+      compose: { type: 'string' },
+      'resume-compose': { type: 'string' },
       workflow: { type: 'string' },
       'resume-workflow': { type: 'string' },
       'review-profile': { type: 'boolean' },
@@ -153,18 +163,27 @@ function parseInput(args: string[]): Parsed {
   const reviewFeedback = values['review-feedback']
   const reviewProfile = values['review-profile'] === true || reviewFeedback !== undefined
   if (reviewProfile && !isSwarm) throw new Error('profile review requires a swarm harness')
-  const workflow = values.workflow
-  const resumeWorkflow = values['resume-workflow']
-  if ((workflow !== undefined || resumeWorkflow !== undefined) && !isSwarm) throw new Error('--workflow requires a swarm harness')
-  if (workflow !== undefined && resumeWorkflow !== undefined) throw new Error('use either --workflow or --resume-workflow, not both')
-  const workflowArgs = positionals[0]
-  if (workflow !== undefined && workflowArgs !== undefined) {
-    try {
-      const parsed = JSON.parse(workflowArgs)
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object')
-    } catch { throw new Error('with --workflow, the prompt argument must be a JSON args object') }
+  const composeFlags = ['compose', 'resume-compose', 'workflow', 'resume-workflow'] as const
+  const selected = composeFlags.filter(flag => values[flag] !== undefined)
+  if (selected.length > 1) throw new Error('use a single Compose run or resume flag')
+  let compose: ComposeCommand | undefined
+  const flag = selected[0]
+  if (flag !== undefined) {
+    if (!isSwarm) throw new Error(`--${flag} requires a swarm harness`)
+    const value = values[flag]!
+    const id = flag === 'workflow' ? value.trim() : value
+    // The old run flag also accepted a full directive target, including --resume=RUN_ID.
+    if (flag !== 'workflow' && !/^\S+$/.test(id)) throw new Error(`--${flag} requires a registration id`)
+    if (flag === 'resume-compose') {
+      const runId = positionals[0]
+      if (!runId || !/^\S+$/.test(runId)) throw new Error('--resume-compose requires <id> <runId>')
+      compose = { kind: 'resume', flag: '--resume-compose', id, runId }
+    } else if (flag === 'resume-workflow') {
+      compose = { kind: 'resume', flag: '--resume-workflow', id }
+    } else {
+      compose = { kind: 'run', flag: flag === 'compose' ? '--compose' : '--workflow', id }
+    }
   }
-  if (resumeWorkflow !== undefined && !/^[^\s]+$/.test(resumeWorkflow)) throw new Error('--resume-workflow must be a runId')
   if (backend === 'acp' && !values.command) throw new Error(`--command is required with --harness ${name}`)
   let harnessArgs: string[] | undefined
   if (values.args !== undefined) {
@@ -191,7 +210,7 @@ function parseInput(args: string[]): Parsed {
   return {
     kind: 'run', harness, command: values.command, harnessArgs, cd: values.cd, model: values.model,
     resume: values.resume, sandbox, schemaPath: values.schema, output, reviewProfile, reviewFeedback,
-    verbose: values.verbose ?? false, ...(workflow !== undefined ? { workflow } : {}), ...(resumeWorkflow !== undefined ? { resumeWorkflow } : {}),
+    verbose: values.verbose ?? false, compose,
     prompt: positionals[0],
   }
 }

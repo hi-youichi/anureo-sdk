@@ -1,7 +1,7 @@
 // Runs isolated agent sessions and integrates their observed changes.
 import { mkdir } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import { agent } from '@anureo/workflow'
+import { agent } from '@anureo/compose'
 import { runChecks, type CheckCommand } from './checks'
 import { failure, message } from './errors'
 import { inspectGitPath } from './git-path'

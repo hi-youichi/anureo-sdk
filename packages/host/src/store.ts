@@ -292,20 +292,60 @@ export class SqliteHostStore {
     return (this.db.query("SELECT id FROM hx_operations WHERE state='accepted' OR state='unknown'").all() as {id:string}[]).map(({id})=>this.operation(id)!);
   }
   recover():void {
+    const uncertainOperations = new Set<string>();
     for(const {row,value} of this.incomplete()) {
+      if(row.session_id&&(value.state==="unknown"||row.phase!=="accepted"))uncertainOperations.add(row.session_id);
       if(value.state==="unknown")continue;
       const unknown=row.phase!=="accepted";
       this.finishOperation({...value,state:unknown?"unknown":"failed",outcomeUnknown:unknown,error:{code:unknown?"RESULT_UNKNOWN":"NOT_DISPATCHED",message:unknown?"RESULT_UNKNOWN":"NOT_DISPATCHED",retryable:false,outcomeUnknown:unknown}});
       if(unknown && row.session_id && this.db.query("SELECT id FROM hx_sessions WHERE id=?").get(row.session_id)){const s=this.session(row.session_id);s.status="recoveryRequired";this.saveSession(s);}
     }
-    for(const s of this.sessions()){
-      const queue=this.queue(s.id);if(queue.items.some(item=>["dispatching","running"].includes(item.state)))this.mutateQueue(s.id,undefined,state=>{for(const item of state.items)if(["dispatching","running"].includes(item.state)){item.state="unknown";item.updatedAt=Date.now();item.error={code:"RESULT_UNKNOWN",message:"RESULT_UNKNOWN",retryable:false,outcomeUnknown:true};}state.paused=true;});
-      const wasRunning=s.status==="running"||!!s.activeTurnId;
-      if(wasRunning){s.status="recoveryRequired";this.saveSession(s);this.append(s.id,{type:"host/turnObservationEnded",payload:{turnId:s.activeTurnId??null,nativeExecutionUnknown:true}});}
-      const pending=this.interactions(s.id).filter(i=>i.state!=="resolved");
-      if(pending.length){const current=this.session(s.id);current.status="recoveryRequired";this.saveSession(current);}
-      else if(!wasRunning&&s.status!=="recoveryRequired"){s.status="closed";this.saveSession(s);}
-      for(const i of pending)this.append(s.id,{type:"interaction/resolved",payload:{interactionId:i.interactionId,outcome:"unknown",reason:"HOST_RESTARTED"}});
+    for (const session of this.sessions()) {
+      const {id, activeTurnId, status} = session;
+      const generation = session.bindingGeneration ?? 1;
+      const {items} = this.queue(id);
+      if (items.some(item => ["dispatching","running"].includes(item.state))) {
+        this.mutateQueue(id, undefined, state => {
+          for (const item of state.items) {
+            if (!["dispatching","running"].includes(item.state)) continue;
+            item.state = "unknown";
+            item.updatedAt = Date.now();
+            item.error = {code:"RESULT_UNKNOWN",message:"RESULT_UNKNOWN",retryable:false,outcomeUnknown:true};
+          }
+          state.paused = true;
+        });
+      }
+      const wasRunning = status === "running" || !!activeTurnId;
+      const pending = this.interactions(id).filter(item => item.state !== "resolved");
+      if (wasRunning || pending.length) {
+        if (status !== "recoveryRequired") {
+          session.status = "recoveryRequired";
+          this.saveSession(session);
+        }
+        if (wasRunning && (status !== "recoveryRequired" || !this.db.query(`
+          SELECT 1 FROM hx_events WHERE session_id=? AND type='host/turnObservationEnded'
+            AND turn_id=? AND json_extract(payload_json,'$.bindingGeneration')=? LIMIT 1
+        `).get(id, activeTurnId ?? "null", generation))) {
+          this.append(id, {
+            type: "host/turnObservationEnded",
+            payload: {turnId:activeTurnId ?? null,nativeExecutionUnknown:true},
+          }, undefined, {bindingGeneration:generation,...(activeTurnId ? {turnId:activeTurnId} : {})});
+        }
+        for (const item of pending) this.append(id, {
+          type: "interaction/resolved",
+          payload: {interactionId:item.interactionId,outcome:"unknown",reason:"HOST_RESTARTED"},
+        });
+      } else if (status === "recoveryRequired") {
+        // A previous owned runtime already stopped. Leave in-flight and queued work for explicit reconciliation.
+        if (items.length || uncertainOperations.has(id) || session.uncertainRuntimeConfigIds?.length || session.goal?.status === "active") continue;
+        const stopped = this.evidence(id, generation, "session");
+        if (stopped?.quiescent === true && stopped.source === "owned-runtime-disposed") {
+          this.reconcileStopped(session, false, typeof stopped.evidenceRef === "string" ? stopped.evidenceRef : undefined);
+        }
+      } else if (status !== "closed") {
+        session.status = "closed";
+        this.saveSession(session);
+      }
     }
   }
   reconcileStopped(observed:SessionRecord,live:boolean,evidenceRef?:string):HostEvent[] {

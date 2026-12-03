@@ -3,7 +3,7 @@ import { hostname } from 'node:os'
 import { lstat, mkdir, open, readdir, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { HarnessSdkError } from '@anureo/sdk'
-import type { WorkflowOptions } from '../workflow-types'
+import type { DurableRunOptions } from '../workflow-types'
 import { atomicPublish, storageError, syncDirectory } from './checkpoint-files'
 import { canonicalJson, digest, jsonCopy, type JsonValue } from './json'
 import { AgentJournal } from './journal'
@@ -59,7 +59,7 @@ export async function openFileRun(options: FileRunOptions): Promise<RunHandle> {
   } catch (cause) { throw storageError(cause) }
 }
 
-type FileRunOptions = WorkflowOptions<JsonValue> & { runId: string }
+type FileRunOptions = DurableRunOptions<JsonValue> & { runId: string }
 type SourceRun = { directory: string; runId: string }
 
 /** Storage coordinates prepared before claiming writer ownership. */

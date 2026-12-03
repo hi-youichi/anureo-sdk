@@ -112,7 +112,7 @@ running. Closing the session or sending a supported
 `session.interrupt({ cancelQueued: true })` cancels inputs still in the local
 hook queue. The interrupt receipt includes local cancellation IDs after native
 acknowledgement. Increase `inputRevision` when policy behavior changes and
-consult the [workflow resume contract](../workflow/README.md#durable-workflow)
+consult the [Compose resume contract](../compose/README.md#durable-runs)
 for persisted agent calls.
 
 ### Native control hooks

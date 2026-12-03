@@ -1,11 +1,11 @@
-// beer(): an agent()-shaped workflow step that runs as a swarm bee under a façade client.
+// beer(): an agent()-shaped Compose step that runs as a swarm bee under a façade client.
 import { HarnessSdkError, type Client, type TurnResult } from '@anureo/sdk'
 import type { z } from 'zod'
-import { agent, isDroppedOutcome, journaledCall, prepareOutputSchema } from '@anureo/workflow'
+import { agent, isDroppedOutcome, journaledCall, prepareOutputSchema } from '@anureo/compose'
 import type { JsonValue } from '@anureo/protocol'
-import { swarmWorkflowClient, type SwarmWorkflowDelegate, type WorkflowStep } from './runner'
+import { swarmComposeClient, type SwarmComposeDelegate, type ComposeStep } from './runner'
 
-/** agent() options plus bee-specific fields; bee-only fields require a swarm workflow client. */
+/** agent() options plus bee-specific fields; bee-only fields require a swarm Compose client. */
 export interface BeerOptions<S extends z.ZodObject = z.ZodObject> {
   client: Client
   cwd: string
@@ -28,13 +28,13 @@ const BEER_ONLY_FIELDS = ['role', 'name', 'context', 'constraints', 'expectedOut
 export function beer(prompt: string, options: BeerOptions<never> & { schema?: undefined }): Promise<string | null>
 export function beer<S extends z.ZodObject>(prompt: string, options: BeerOptions<S> & { schema: S }): Promise<z.output<S> | null>
 export function beer<S extends z.ZodObject>(prompt: string, options: BeerOptions<S>): Promise<string | z.output<S> | null>
-/** One workflow step: a pooled swarm bee under a façade client, or plain agent() otherwise. */
+/** One Compose step: a pooled swarm bee under a façade client, or plain agent() otherwise. */
 export async function beer(prompt: string, options: BeerOptions): Promise<string | Record<string, unknown> | null> {
-  const delegate = (options.client as unknown as Record<typeof swarmWorkflowClient, SwarmWorkflowDelegate | undefined>)[swarmWorkflowClient]
+  const delegate = (options.client as unknown as Record<typeof swarmComposeClient, SwarmComposeDelegate | undefined>)[swarmComposeClient]
   if (!delegate) {
     const beeOnly = BEER_ONLY_FIELDS.find(field => options[field] !== undefined)
     if (beeOnly !== undefined) {
-      throw new HarnessSdkError('SWARM_OPTION_REQUIRES_SWARM', `"${beeOnly}" requires a swarm workflow client; pass ctx.client from the SwarmWorkflowRunContext`)
+      throw new HarnessSdkError('SWARM_OPTION_REQUIRES_SWARM', `"${beeOnly}" requires a swarm Compose client; pass ctx.client from the SwarmComposeRunContext`)
     }
     return agent(prompt, options)
   }
@@ -54,7 +54,7 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
     expectedOutput: options.expectedOutput ?? null,
   }
   const call = { prompt, canonical, droppedCode: 'BEER_DROPPED', failureCode: 'BEER_FAILED' }
-  const step: WorkflowStep = {
+  const step: ComposeStep = {
     prompt,
     ...(options.role !== undefined ? { role: options.role } : {}),
     ...(options.name !== undefined ? { name: options.name } : {}),
@@ -72,7 +72,7 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
       return result.text
     }
     if (result.error && isDroppedOutcome(result.error, result.status)) return null
-    if (result.status === 'interrupted' && delegate.turnEnded()) throw new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued workflow steps were cancelled')
+    if (result.status === 'interrupted' && delegate.turnEnded()) throw new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
     if (result.error) {
       const { code, message, retryable, outcomeUnknown, details } = result.error
       throw new HarnessSdkError(code, message, retryable, outcomeUnknown, details)

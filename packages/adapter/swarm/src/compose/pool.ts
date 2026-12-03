@@ -3,22 +3,22 @@ import { createHash } from 'node:crypto'
 import { HarnessSdkError, sdkError } from '@anureo/sdk'
 import type { MemberBackend } from '../models'
 
-export interface WorkflowBeeSpec {
+export interface ComposeBeeSpec {
   role: string
   name: string
   model?: string
   instructions?: string
 }
 
-export interface WorkflowBeeLease {
+export interface ComposeBeeLease {
   readonly beeId: string
   readonly poolKey: string
   /** Return the bee to the pool, or close it when the pool is already closing. */
   release(): void
 }
 
-export interface WorkflowPoolHost {
-  createBee(spec: WorkflowBeeSpec): Promise<string>
+export interface ComposePoolHost {
+  createBee(spec: ComposeBeeSpec): Promise<string>
   closeBee(beeId: string): Promise<void>
   /** Versioned signal touched on every bee create/close. */
   beeSlots: { current(): number; waitAfter(observed: number, timeoutMs: number, signal?: AbortSignal): Promise<'changed' | 'timeout'> }
@@ -35,19 +35,19 @@ export function poolKeyFor(backend: MemberBackend, model: string | undefined, in
   ])).digest('hex')
 }
 
-const turnEnded = () => new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued workflow steps were cancelled')
+const turnEnded = () => new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
 
 /**
  * One pool per outer turn. Idle bees are reused for steps with an identical
  * pool key; SWARM_BEE_LIMIT waits on the bee slot signal instead of failing.
  */
-export class WorkflowPool {
+export class ComposePool {
   private readonly idle = new Map<string, string[]>()
   private closed = false
 
-  constructor(private readonly host: WorkflowPoolHost) {}
+  constructor(private readonly host: ComposePoolHost) {}
 
-  async acquire(spec: WorkflowBeeSpec, poolKey: string, backend: MemberBackend, signal: AbortSignal): Promise<WorkflowBeeLease> {
+  async acquire(spec: ComposeBeeSpec, poolKey: string, backend: MemberBackend, signal: AbortSignal): Promise<ComposeBeeLease> {
     void backend
     while (!this.closed && !signal.aborted) {
       const free = this.idle.get(poolKey)
@@ -64,7 +64,7 @@ export class WorkflowPool {
     throw turnEnded()
   }
 
-  private lease(beeId: string, poolKey: string): WorkflowBeeLease {
+  private lease(beeId: string, poolKey: string): ComposeBeeLease {
     let released = false
     return {
       beeId,

@@ -1,7 +1,7 @@
 {
   "name": "@anureo/adapter-swarm",
   "description": "A conversational main agent that creates and manages independent bee sessions",
-  "version": "0.3.16",
+  "version": "0.3.17",
   "license": "Apache-2.0",
   "keywords": ["anureo", "ahp", "harness", "agent", "swarm"],
   "homepage": "https://github.com/hi-youichi/anureo-sdk#readme",
@@ -16,7 +16,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./evolution": "./src/evolution/index.ts",
-    "./workflow": "./src/workflow/index.ts"
+    "./compose": "./src/compose/index.ts",
+    "./workflow": "./src/compose/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --pretty false",
@@ -25,7 +26,7 @@
   "dependencies": {
     "@anureo/protocol": "workspace:*",
     "@anureo/sdk": "workspace:*",
-    "@anureo/workflow": "workspace:*",
+    "@anureo/compose": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {

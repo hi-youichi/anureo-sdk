@@ -1,4 +1,4 @@
-// MCP tool surface for swarm workflow execution; validation reuses the advertised schemas.
+// MCP tool surface for Compose runs. Legacy calls translate at the dispatch boundary.
 import { HarnessSdkError } from '@anureo/sdk'
 import { validateJsonSchema, type JsonSchema } from '@anureo/protocol'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -8,46 +8,46 @@ const slug = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,39}$' } as const
 const runId = { type: 'string', minLength: 1, maxLength: 128 } as const
 const timeout = { type: 'integer', minimum: 0, maximum: 30000, description: 'Optional bounded wait for a terminal status; 0 or omitted returns the current snapshot.' } as const
 
-/** Main-agent workflow tools, served beside the bee_* tools on anureo-swarm. */
-export const WORKFLOW_TOOLS: Tool[] = [
+/** Main-agent Compose tools, served beside the bee_* tools on anureo-swarm. */
+export const COMPOSE_TOOLS: Tool[] = [
   {
-    name: 'workflow_list',
-    description: 'List registered workflows with id, description and revision. Use workflow_run with one of these ids.',
+    name: 'compose_list',
+    description: 'List registered Compose tasks, their descriptions and argument schemas. Use a listed id with compose_run.',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
-    name: 'workflow_run',
-    description: 'Start a registered workflow with JSON args; returns runId immediately while steps run as bee tasks in the background. Watch progress with workflow_status, bee_status or bee_wait. Steps that finish before the turn ends stay journaled; resumeFrom reuses them in a later turn. Any bee can also start workflows with its own member tools.',
+    name: 'compose_run',
+    description: 'Start a registered Compose task when it fits the user request. Returns runId immediately. Wait for a terminal compose_status before giving the final answer. Use resumeFrom to reuse completed steps from a prior journal.',
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
-        workflowId: slug,
-        args: { type: 'object', description: 'JSON object passed to the workflow; validated against its declared args schema.' },
+        composeId: slug,
+        args: { type: 'object', description: 'JSON arguments validated against the registered task schema.' },
         resumeFrom: { type: 'string', minLength: 1, maxLength: 128, description: 'Prior runId whose completed steps should be reused from the journal.' },
       },
-      required: ['workflowId'],
+      required: ['composeId'],
     },
   },
   {
-    name: 'workflow_status',
+    name: 'compose_status',
     description: 'Read one run: status, step counts, taskIds and bounded result. Optional timeoutMs waits for a terminal status like bee_wait. Statuses: running, completed, incomplete, failed, interrupted.',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: { type: 'object', additionalProperties: false, properties: { runId, timeoutMs: timeout }, required: ['runId'] },
   },
 ]
 
-/** Member workflow tools, served per bee on anureo-swarm-member. */
-export const MEMBER_WORKFLOW_TOOLS: Tool[] = [
-  WORKFLOW_TOOLS[0],
+/** Member Compose tools, served per bee on anureo-swarm-member. */
+export const MEMBER_COMPOSE_TOOLS: Tool[] = [
+  COMPOSE_TOOLS[0],
   {
-    ...WORKFLOW_TOOLS[1],
-    description: 'Start a registered workflow with JSON args; returns runId immediately while steps run as bee tasks in the background. Watch progress with workflow_status. Steps that finish before your assignment ends stay journaled; resumeFrom reuses them later.',
+    ...COMPOSE_TOOLS[1],
+    description: 'Start a registered Compose task with JSON arguments and return its runId. Wait for a terminal compose_status before returning your assignment.',
   },
-  WORKFLOW_TOOLS[2],
+  COMPOSE_TOOLS[2],
   {
-    name: 'workflow_send',
+    name: 'compose_send',
     description: 'Send supplemental information to a step task of a run you started. currentTurn requires atomic steering; nextAssignment queues data for that bee\'s next assignment within the same run and is rejected when the run ends.',
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     inputSchema: {
@@ -60,8 +60,19 @@ export const MEMBER_WORKFLOW_TOOLS: Tool[] = [
 export const MEMBER_SERVER_NAME = 'anureo-swarm-member'
 
 /** Validate tool arguments against the same immutable schema advertised to the model. */
-export function workflowArguments(name: string, input: unknown, tools: readonly Tool[]): Record<string, unknown> {
-  const schema = tools.find(tool => tool.name === name)?.inputSchema as unknown as JsonSchema | undefined
-  if (!schema || !validateJsonSchema(schema, input ?? {})) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
-  return (input ?? {}) as Record<string, unknown>
+export function parseComposeTool(name: string, input: unknown, tools: readonly Tool[]) {
+  const legacy = name.startsWith('workflow_')
+  const canonical = legacy ? name.replace('workflow_', 'compose_') : name
+  const tool = tools.find(entry => entry.name === canonical)
+  if (!tool) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
+  let args = input ?? {}
+  if (legacy && canonical === 'compose_run') {
+    if (typeof args !== 'object' || Array.isArray(args) || !('workflowId' in args) || 'composeId' in args) {
+      throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
+    }
+    const { workflowId, ...rest } = args
+    args = { ...rest, composeId: workflowId }
+  }
+  if (!validateJsonSchema(tool.inputSchema as unknown as JsonSchema, args)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
+  return { name: canonical, legacy, args: args as Record<string, unknown> }
 }

@@ -6,6 +6,26 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.17] - 2026-12-02
+
+- Introduce Anureo Compose as `@anureo/compose`, with `runDurable` for
+  journaled runs. The matching `@anureo/workflow` package preserves the
+  original exports and shares the same run context.
+- Add `--compose`, `--resume-compose <id> <runId>`, and the Swarm `/compose`
+  package subpath. Existing CLI and session aliases, registration files and
+  journals continue to work.
+- Let the main agent discover, start, and follow registered tasks with
+  `compose_*` MCP tools. Existing callers of the `workflow_*` tools can keep
+  using the original arguments and result fields. Publish Compose run and Bee
+  activity in the session event stream.
+- Reuse a read-only Codex App Server connection for subagent discovery and
+  history. Host releases reader resources when registrations change or it
+  shuts down.
+- Reconcile stopped sessions after a Host restart when recorded evidence
+  confirms the runtime stopped. Leave uncertain work for explicit reconciliation.
+- See the [Compose migration guide](docs/workflow/migrate-to-compose.md) for
+  upgrading without moving registrations or runs.
+
 ## [0.3.16] - 2026-11-27
 
 - Republish the Goal lifecycle fixes after the npm registry returned 404 for

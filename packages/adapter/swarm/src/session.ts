@@ -6,7 +6,7 @@ import { executionError, releaseSession, SwarmExecution } from './execution'
 import type { BeeProfileRegistry, BeeProfileScope } from './profiles'
 import type { BeeManager } from './bee-manager'
 import type { ManagementBridgeLease } from './management-bridge'
-import { parseWorkflowDirective, type WorkflowRunner } from './workflow/runner'
+import { parseComposeDirective, type ComposeRunner } from './compose/runner'
 
 type ActiveTurn = { id: string; execution: SwarmExecution; done: Promise<void> }
 type Terminal = Omit<TurnCompletedEvent['payload'], 'turnId'>
@@ -30,7 +30,7 @@ export class SwarmSession implements BackendSession {
     private readonly bridge: ManagementBridgeLease,
     private readonly profiles: BeeProfileRegistry,
     private readonly onClosed: () => void,
-    private readonly runner?: WorkflowRunner,
+    private readonly runner?: ComposeRunner,
   ) {
     this.binding = params.binding
   }
@@ -41,6 +41,7 @@ export class SwarmSession implements BackendSession {
       const { turnId } = params as AhpRequestMap['turn/interrupt']
       if (this.active?.id !== turnId) throw new HarnessSdkError('TURN_MISMATCH')
       this.active.execution.cancel()
+      this.runner?.stopTurn()
       this.members.stop()
       return { accepted: true, turnId } as AhpResultMap[M]
     }
@@ -91,14 +92,18 @@ export class SwarmSession implements BackendSession {
 
   private async run(id: string, execution: SwarmExecution, input: AhpRequestMap['input/submit']['input'], text: string): Promise<TurnResult> {
     this.members.begin(id)
-    this.runner?.beginTurn()
-    const directive = this.runner ? parseWorkflowDirective(text) : undefined
+    this.runner?.beginTurn(id)
+    const directive = parseComposeDirective(text)
     try {
       if (directive === 'invalid') {
-        return assignmentFailure('SWARM_INVALID_ARGUMENTS', 'Malformed /workflow directive; use /workflow list, /workflow run <id> [json] or /workflow resume <id> <runId>')
+        return assignmentFailure('SWARM_INVALID_ARGUMENTS', 'Malformed Compose directive. Use /compose list, /compose run <id> [json] or /compose resume <id> <runId>')
       }
       if (directive) {
-        const result = await this.runner!.runHostDirective(directive)
+        if (!this.runner && directive.kind === 'run') return assignmentFailure('SWARM_UNKNOWN_WORKFLOW', 'No Compose tasks are registered')
+        const legacy = text.startsWith('/workflow')
+        const result: TurnResult = this.runner
+          ? await this.runner.runHostDirective(directive, legacy)
+          : { status: 'completed', text: JSON.stringify(legacy ? { workflows: [] } : { composes: [] }), items: [] }
         // The outer TurnResult text is derived from final items: publish the run payload as one.
         if (result.text !== undefined) {
           const item = { id: randomUUID(), type: 'agentMessage' as const, phase: 'final' as const, text: result.text }
@@ -123,6 +128,7 @@ export class SwarmSession implements BackendSession {
   }
 
   private async settle(id: string) {
+    this.runner?.stopTurn()
     await this.members.settle()
     await this.runner?.settleTurn()
     if (this.members.uncertain) throw new HarnessSdkError('SWARM_MEMBER_OUTCOME_UNKNOWN', undefined, false, true)
@@ -132,6 +138,7 @@ export class SwarmSession implements BackendSession {
     return this.closing ??= (async () => {
       const active = this.active
       active?.execution.cancel()
+      this.runner?.stopTurn()
       this.members.stop()
       await active?.done
       const cleanup = await Promise.allSettled([this.members.close(), this.runner ? this.runner.close() : Promise.resolve(), releaseSession(this.main), this.bridge.dispose()])

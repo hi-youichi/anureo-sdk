@@ -1,7 +1,7 @@
 {
   "name": "@anureo/workflow",
-  "version": "0.3.16",
-  "description": "Agent execution, composition, and durable workflow steps over the Anureo SDK",
+  "version": "0.3.17",
+  "description": "Compatibility re-exports for Anureo Compose",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -18,21 +18,10 @@
   },
   "scripts": {
     "build": "tsc --noEmit",
-    "typecheck": "tsc --noEmit --pretty false",
-    "test": "bun test src"
+    "typecheck": "tsc --noEmit --pretty false"
   },
   "dependencies": {
-    "@anureo/sdk": "workspace:*",
-    "@anureo/protocol": "workspace:*",
-    "ajv": "8.20.0",
-    "zod": "4.6.7"
-  },
-  "devDependencies": {
-    "@anureo/conformance": "workspace:*",
-    "@anureo/adapter-claude": "workspace:*",
-    "@anureo/adapter-codex": "workspace:*",
-    "@anureo/adapter-acp": "workspace:*",
-    "@anureo/adapter-pi": "workspace:*"
+    "@anureo/compose": "workspace:*"
   },
   "engines": {
     "node": ">=22"

@@ -47,7 +47,7 @@ try {
 
 - **Conversation.** Open a new Session and call `submit({ input })` for each text prompt. One turn can be active at a time. The outer Turn handle is available while execution is in progress. The main agent's Session stays open for the conversation. Main and member execution have no default result-wait deadline. Use `turn.result({ timeoutMs: null })` for an unlimited caller wait; explicit interruption and bounded submission, stop, and cleanup waits remain available.
 - **Main instructions.** Swarm supplies default guidance for conversation, delegation, evidence review, and final responsibility. Session `instructions` are appended as application guidance. Fixed profile descriptions and configured backend roles are included. The main backend must support session instructions and HTTP MCP servers; unsupported configuration fails session opening without a router fallback.
-- **Limits.** Set `limits: { maxBees, maxConcurrentTasks, maxTasksPerTurn }` on adapter options. Defaults are 8 live bees per session, 3 concurrent member tasks, and 16 assignments per turn. Values must be positive safe integers. Each bee runs one task at a time.
+- **Limits.** Set `limits: { maxBees, maxConcurrentTasks, maxTasksPerTurn, settleTimeoutMs }` on adapter options. Defaults are 8 live bees per session, 3 concurrent member tasks, 16 assignments per turn, and 30 seconds for cancelled members to confirm they stopped. `settleTimeoutMs` never limits how long a member may run: it only bounds the wait after a stop has been requested. A member that does not confirm in time marks the session uncertain, so the outer turn ends with an unknown outcome and the session requires recovery instead of staying running. Values must be positive safe integers. Each bee runs one task at a time.
 - **Member lifecycle.** Bees persist across user turns until explicitly closed or the swarm session closes. Task IDs, attempt IDs and bee IDs are distinct. Reports and result text retain the current turn plus up to eight past turns and 128 historical tasks; old full native item trees and hook snapshots are released on the next turn. Bees remain occupied until task settlement and `afterTask` finish. Remaining tasks are cancelled and settled when the main turn ends. Unknown stop outcomes fail the outer turn and require session closure.
 - **Full report text.** `results: SwarmResultOptions` configures `maxBytes` (default 32 MiB per swarm Session) and `maxTextBytesPerTask` (8 MiB). These limits cover the additional text store, independently of SDK event and result limits. Reports expose a bounded `text` preview, `textTruncated` and a `ResultDescriptor`; the main agent reads complete text through `bee_result_read`. Capacity or invalid Unicode produces `availability: 'omitted'` without changing a successful native task's status. Expired references fail explicitly. Text is in-memory and is released when the swarm Session closes.
 - **Completion notifications.** `mailbox: SwarmMailboxOptions` configures `maxNotices` (256) and `maxBytes` (1 MiB, at least 4096). Each accepted task reserves a 4096-byte notification slot; capacity exhaustion rejects delegation before submission. Current-turn notices are retained; older-turn notices may be evicted to admit work. `CompletionNotice` carries stable sequence and message IDs, task/attempt IDs, a bounded preview and result reference. Reads do not consume notices. This notification history does not provide process-restart recovery.
@@ -154,9 +154,9 @@ Swarm injects a session-isolated, authenticated local HTTP MCP server named `anu
 | `bee_assess` | Records the main agent's assessment of a terminal current-turn task: `taskId`, `verdict` (`accepted`, `needs_revision`, `rejected`), `reason`, and `evidence` string array. Identical retries are idempotent; conflicting retries fail. Unassessed tasks are not accepted. Acceptance does not validate improvement. |
 | `bee_cancel` | Cancels `taskId` and waits for its terminal outcome. |
 | `bee_close` | Cancels a bee's current task and releases its session. |
-| `workflow_list` | Lists registered workflows (`id`, `description`, `revision`). Served only when `workflows` is configured. |
-| `workflow_run` | Starts a registered workflow (`workflowId`, optional JSON `args`, optional `resumeFrom` runId) and returns `runId` immediately; steps execute as bee tasks in the background within the current turn. |
-| `workflow_status` | Reads one run (`runId`, optional `timeoutMs` 0–30000 that waits like `bee_wait`): `status` (`running`, `completed`, `incomplete`, `failed`, `interrupted`), step counts, `taskIds` and a bounded `result`. |
+| `compose_list` | Lists registered Compose tasks (`id`, `description`, `revision`, and optional `argsSchema`). Served only when `compose` is configured. |
+| `compose_run` | Starts a registered Compose task with `composeId`, optional JSON `args`, and optional `resumeFrom`. Returns `runId` immediately while bees execute within the current turn. |
+| `compose_status` | Reads one run (`runId`, optional `timeoutMs` 0–30000 that waits like `bee_wait`): `status` (`running`, `completed`, `incomplete`, `failed`, `interrupted`), step counts, `taskIds` and a bounded `result`. |
 
 Members receive explicit task context rather than the main conversation history. Their prompts request read-only work; backend permissions enforce the actual sandbox. Only management tools are injected automatically; configure other member tools on their backends. When workflow execution is configured, every bee also receives a dedicated `anureo-swarm-member` server (see Workflow execution). Profile reviews run in background forks. Reusing or closing a reviewed member waits only for fork acquisition to preserve the source; full analysis and callbacks are drained at adapter disposal.
 
@@ -166,18 +166,20 @@ Task waits and completion reads are independent, non-consuming observations of t
 
 Mutating tools also accept optional `operationKey`, while `bee_send` requires it. Obtain `operationScope` from creation, delegation or status and form `<operationScope>:<unique nonce>`. Retrying the same tool/key and arguments reuses its command/receipt; changing arguments produces `SWARM_OPERATION_CONFLICT`. New commands require the current scope. Keep the same key after a transport timeout, because cancellation of the caller's observation does not undo an admitted command. Scopes are bounded (128 commands each, normally eight scopes); queued/unknown message receipts pin their scope, with a hard limit of 64 scopes. Expired scopes fail rather than start duplicate work. These records are in-memory; operations without a key have no business-level retry guarantee.
 
-## Workflow execution
+<a id="workflow-execution"></a>
 
-Set `workflows` on adapter options to register workflow files whose steps run as bees. A registration is a plain object validated by `parseSwarmWorkflowRegistration`; the CLI discovers them from `.anureo/workflows/` (project files override user files with the same id).
+## Anureo Compose
+
+Set `compose` on adapter options to register Compose tasks whose steps run as bees. A registration is a plain object validated by `parseSwarmComposeRegistration`. The CLI discovers registrations from `.anureo/workflows/`, with project files taking precedence over user files with the same ID. See the [CLI registration example](../../../apps/cli/README.md#run-a-registered-compose-task).
 
 ```ts
-import { parallel } from '@anureo/workflow'
+import { parallel } from '@anureo/compose'
 import { createSwarmAdapter } from '@anureo/adapter-swarm'
-import { beer } from '@anureo/adapter-swarm/workflow'
+import { beer } from '@anureo/adapter-swarm/compose'
 
 const adapter = createSwarmAdapter({
   backend,
-  workflows: {
+  compose: {
     registrations: [{
       id: 'review-files',
       description: 'Review a file list with one bee per file',
@@ -190,19 +192,32 @@ const adapter = createSwarmAdapter({
 })
 ```
 
-`ctx.client` is a swarm façade client: `beer(prompt, { ...options, client: ctx.client })` — and plain `agent(prompt, { client: ctx.client })` — execute each call as one bee task of the outer turn instead of an isolated session. Bees pool per `(backend route, model, instructions)`; identical keys reuse one bee and its member session across steps of the same turn. `beer()` without a swarm client degrades to `agent()`, and bee-only options (`role`, `name`, `context`, `constraints`, `expectedOutput`) on a non-swarm client fail with `SWARM_OPTION_REQUIRES_SWARM` instead of being ignored. Structured output is advertised optimistically (set `workflows.outputSchema: false` to disable) and passes the prepared schema to the member turn.
+`ctx.client` is a swarm façade client: `beer(prompt, { ...options, client: ctx.client })` — and plain `agent(prompt, { client: ctx.client })` — execute each call as one bee task of the outer turn instead of an isolated session. Bees pool per `(backend route, model, instructions)`; identical keys reuse one bee and its member session across steps of the same turn. `beer()` without a swarm client degrades to `agent()`, and bee-only options (`role`, `name`, `context`, `constraints`, `expectedOutput`) on a non-swarm client fail with `SWARM_OPTION_REQUIRES_SWARM` instead of being ignored. Structured output is advertised optimistically (set `compose.outputSchema: false` to disable) and passes the prepared schema to the member turn.
 
-Three entry points share one runner per session:
+Host applications and both MCP surfaces share one runner per session.
 
-- **Host** — submit a directive turn: `/workflow run <id> <json-args>`, `/workflow resume <id> <runId>`, `/workflow list`. The main agent is bypassed; the turn result text is the run status JSON. `runSwarmWorkflow(session, id, args)` from `@anureo/adapter-swarm/workflow` wraps this.
-- **Main agent** — the `workflow_list`/`workflow_run`/`workflow_status` tools above; runs continue in the background while the main agent works and steps appear as normal bee tasks.
-- **Members** — every bee gets its own `anureo-swarm-member` MCP server (unique credential per bee) exposing `workflow_list`, `workflow_run`, `workflow_status` and `workflow_send`. A member-triggered run's step tasks nest under the triggering task (`parentItemId`) and count one nesting level of `maxDepth`; `workflow_send` may only target tasks of runs that bee started, with `nextAssignment` data bound to that run and rejected when it ends.
+- **Host** — submit a directive turn: `/compose run <id> <json-args>`, `/compose resume <id> <runId>`, `/compose list`. The main agent is bypassed; the turn result text is the run status JSON. `runSwarmCompose(session, id, args)` from `@anureo/adapter-swarm/compose` wraps this.
+- **Main agent** — the `compose_list`/`compose_run`/`compose_status` tools above; runs continue in the background while the main agent works and steps appear as normal bee tasks.
+- **Members** — every bee gets its own `anureo-swarm-member` MCP server (unique credential per bee) exposing `compose_list`, `compose_run`, `compose_status` and `compose_send`. A member-triggered run's step tasks nest under the triggering task (`parentItemId`) and count one nesting level of `maxDepth`; `compose_send` may only target tasks of runs that bee started, with `nextAssignment` data bound to that run and rejected when it ends.
+
+The `@anureo/adapter-swarm/workflow` import, `workflows` adapter option, and
+`/workflow` directive are compatibility aliases. Clients that know the old
+MCP names can still call `workflow_list`, `workflow_run`, `workflow_status`,
+and member-only `workflow_send` with their original fields. Tool discovery
+advertises the Compose names.
+
+The runner publishes a `toolCall` item for each Compose invocation under the
+current turn. Read `extensions.swarm.compose` for `composeId`, `runId`, status,
+step counts, and any new journal ID. The item ID identifies this invocation even
+when several resumes use the same source run. Bee items link to it with
+`extensions.swarm.compose.runItemId`. A journal-only replay still publishes a
+terminal run item.
 
 Admission and lifecycle contracts:
 
 - Steps beyond `maxConcurrentSteps` (default 8) queue (up to `maxQueueDepthPerRun`, default 64) instead of failing; per-run delegations are capped by `maxStepsPerRun` (default 128). Workflow tasks do not consume the manual `maxTasksPerTurn`/`maxConcurrentTasks` budgets but do share the `maxBees` ceiling, waiting on bee release when full.
-- When the outer turn ends, queued and running steps are cancelled and the run is marked `interrupted`. With a `journalDirectory`, every completed step is journaled (the `@anureo/workflow` journal: manifest, chained keys by prompt plus canonical options); `workflow_run` with `resumeFrom` (or `/workflow resume`) replays completed steps from the longest unchanged prefix and runs only the remainder. Resumed runs continue in a fresh journal directory; `workflow_status` reports it as `journalRunId`. Runs without `journalDirectory` journal in memory only and cannot be resumed.
-- Step prompts/fields are bounded to 256 KiB on the programmatic path (the 16 KiB MCP limits still apply to model-called tools), run results are bounded to 64 KiB, and status previews to 16 KiB. Step items carry `extensions.swarm.workflow` (`runId`, `depth`) and respect the existing subagent nesting pipeline.
+- When the outer turn ends, queued and running steps are cancelled and the run is marked `interrupted`. With a `journalDirectory`, every completed step is journaled (the `@anureo/compose` journal: manifest, chained keys by prompt plus canonical options); `compose_run` with `resumeFrom` (or `/compose resume`) replays completed steps from the longest unchanged prefix and runs only the remainder. Resumed runs continue in a fresh journal directory; `compose_status` reports it as `journalRunId`. Runs without `journalDirectory` journal in memory only and cannot be resumed.
+- Step prompts and fields are bounded to 256 KiB on the programmatic path. Run results are bounded to 64 KiB and status previews to 16 KiB. Bee items preserve the existing subagent nesting.
 
 ## Application lifecycle hooks
 
@@ -260,7 +275,7 @@ Applications implement/configure the SDK backend Clients; Swarm calls their Sess
 
 ## Code structure
 
-`src/index.ts` owns adapter construction, backend routing and bridge wiring; `session.ts` one swarm session per SDK session including `/workflow` directives; `bee-manager.ts` the bee/task lifecycle and programmatic workflow delegation; `tasks/store.ts` turn admission with separate workflow budgets; `results.ts` and `coordination/` the result store, mailbox, operation store and signals; `management-bridge.ts` per-session/per-bee authenticated MCP leases; `instructions.ts`, `profiles.ts`, `models.ts` and `hooks.ts` guidance, profile registry, model catalogs and lifecycle hooks; `evolution/` persistent profile analysis; `workflow/` the workflow runner, bee pool, façade client, `beer()` and tool surfaces re-exported through `@anureo/adapter-swarm/workflow`.
+`src/index.ts` owns adapter construction, backend routing and bridge wiring; `session.ts` one swarm session per SDK session including `/compose` directives; `bee-manager.ts` the bee/task lifecycle and programmatic workflow delegation; `tasks/store.ts` turn admission with separate workflow budgets; `results.ts` and `coordination/` the result store, mailbox, operation store and signals; `management-bridge.ts` per-session/per-bee authenticated MCP leases; `instructions.ts`, `profiles.ts`, `models.ts` and `hooks.ts` guidance, profile registry, model catalogs and lifecycle hooks; `evolution/` persistent profile analysis; `compose/` the workflow runner, bee pool, façade client, `beer()` and tool surfaces re-exported through `@anureo/adapter-swarm/compose`.
 
 | Module | Responsibility |
 | --- | --- |
@@ -281,6 +296,6 @@ Applications implement/configure the SDK backend Clients; Swarm calls their Sess
 | [src/profile-review.ts](src/profile-review.ts) | Forks completed member turns, validates proposals, and drains reviews. |
 | [src/hooks.ts](src/hooks.ts) | Defines immutable lifecycle snapshots, callback deadlines and hook diagnostics. |
 | [src/evolution/](src/evolution/) | Separate public evolution entry point: controller owns background analysis; store owns immutable records, exclusive journal CAS and history; types define application extension contracts. |
-| [src/workflow/](src/workflow/) | Workflow runner, bee pool, façade client, `beer()` and tool surfaces; re-exported for authors through `@anureo/adapter-swarm/workflow`. |
+| [src/compose/](src/compose/) | Workflow runner, bee pool, façade client, `beer()` and tool surfaces; re-exported for authors through `@anureo/adapter-swarm/compose`. |
 | [src/execution.ts](src/execution.ts) | Observes backend turns, forwards cancellation, and releases sessions. |
 | [src/events.ts](src/events.ts) | Maps main messages to outer identities, nests member items, and settles unfinished child streams. |

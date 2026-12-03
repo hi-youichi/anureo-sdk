@@ -3,6 +3,18 @@ import type { AhpEvent, HarnessError } from '@anureo/protocol'
 
 const stopTimeoutMs = 5_000
 
+/** Interrupt through the target the backend declares. Claude/ACP-style backends only accept session
+ * interrupts and reject turn interrupts; each swarm session serves one execution at a time, so a
+ * session interrupt stops exactly this execution. */
+async function interruptNative(session: Session, turn: Turn): Promise<void> {
+  const targets = session.capabilities?.input?.interrupt?.targets
+  if (targets?.includes('session') && !targets.includes('turn')) {
+    await session.interrupt({}, { timeoutMs: stopTimeoutMs })
+    return
+  }
+  await turn.interrupt({ timeoutMs: stopTimeoutMs })
+}
+
 export interface ExecutionHooks {
   /** Called synchronously immediately before handing input to the SDK. */
   onDispatch?(): void
@@ -96,7 +108,7 @@ export class SwarmExecution {
     const resultWait = new AbortController()
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const requestInterrupt = (target: Turn) => interruption ??= Promise.resolve()
-      .then(() => target.interrupt({ timeoutMs: stopTimeoutMs }))
+      .then(() => interruptNative(session, target))
       .catch(() => { /* The terminal result determines whether execution stopped. */ })
     const onStop = () => {
       if (!turn || terminal) return

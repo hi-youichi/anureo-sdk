@@ -52,6 +52,8 @@ jobs:
           cd "$(mktemp -d)"
           npm init -y >/dev/null
           npm install --no-audit --no-fund "$artifacts"/*.tgz
+          cp "$source/scripts/verify-compose-install.ts" "$source/packages/adapter/swarm/tests/fake-acp.mjs" .
+          bun verify-compose-install.ts
           npx --no-install anureo-review --help
           npx --no-install anureo-refactor --help
           npx --no-install anureo --help
@@ -60,7 +62,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version=$(node -p "require('./package.json').version")
-          for name in protocol sdk conformance adapter-acp adapter-ahp adapter-claude adapter-codex adapter-hermes adapter-pi adapter-swarm host workflow code-review refactor cli; do
+          for name in protocol sdk compose workflow conformance adapter-acp adapter-ahp adapter-claude adapter-codex adapter-hermes adapter-pi adapter-swarm host code-review refactor cli; do
             published=$(npm view --prefer-online "@anureo/$name@$version" version 2>/dev/null || true)
             if [ "$published" = "$version" ]; then
               echo "Skipping @anureo/$name@$version (already published)"
@@ -71,14 +73,17 @@ jobs:
       - name: Verify published registry packages
         run: |
           version=$(node -p "require('./package.json').version")
+          source="$PWD"
           cd "$(mktemp -d)"
           npm init -y >/dev/null
+          cp "$source/scripts/verify-compose-install.ts" "$source/packages/adapter/swarm/tests/fake-acp.mjs" .
           for attempt in {1..24}; do
             # Use fresh metadata after publishing. Packing and checking for existing releases
             # can cache an older packument, including a response that omits the new version.
             # The public registry can also take several minutes to serve metadata and tarballs.
             cache=$(mktemp -d)
-            if npm install --prefer-online --cache "$cache" --no-audit --no-fund --fetch-retries=0 "@anureo/host@$version" "@anureo/cli@$version" "@anureo/code-review@$version" "@anureo/refactor@$version" "@anureo/conformance@$version"; then
+            if npm install --prefer-online --cache "$cache" --no-audit --no-fund --fetch-retries=0 "@anureo/compose@$version" "@anureo/workflow@$version" "@anureo/host@$version" "@anureo/cli@$version" "@anureo/code-review@$version" "@anureo/refactor@$version" "@anureo/conformance@$version"; then
+              bun verify-compose-install.ts
               npx --no-install anureo --help
               npx --no-install anureo-review --help
               npx --no-install anureo-refactor --help

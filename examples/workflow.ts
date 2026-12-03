@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createClient, type Client } from '@anureo/sdk'
 import { createCodexAdapter } from '@anureo/adapter-codex'
-import { agent, parallel, pipeline } from '@anureo/workflow'
+import { agent, parallel, pipeline } from '@anureo/compose'
 
 /**
  * Double then square each input independently, then request both summaries concurrently.

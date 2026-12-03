@@ -20,7 +20,7 @@ export interface ManagementBridgeLease {
 }
 type Handler = (name: string, args: unknown, signal?: AbortSignal) => Promise<CallToolResult>
 /** One lease's secret, submission handler and live protocol instances; requests counts admitted HTTP bodies until their response settles. */
-interface Lease { credential: string; handler: Handler; serverName: string; tools: readonly Tool[]; active: Set<Server>; disposed: boolean; requests: number }
+interface Lease { credential: string; handler: Handler; serverName: string; tools: readonly Tool[]; aliases: ReadonlySet<string>; active: Set<Server>; disposed: boolean; requests: number }
 
 /** One listener per swarm adapter; independent leases and protocol instances prevent cross-session state. */
 export class ManagementBridgeManager {
@@ -91,7 +91,7 @@ export class ManagementBridgeManager {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: lease.tools }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (lease.disposed) return toolError('SWARM_TOOLS_EXPIRED')
-      if (!lease.tools.some(tool => tool.name === request.params.name)) return toolError('UNKNOWN_TOOL')
+      if (!lease.aliases.has(request.params.name) && !lease.tools.some(tool => tool.name === request.params.name)) return toolError('UNKNOWN_TOOL')
       return lease.handler(request.params.name, request.params.arguments, extra.signal)
     })
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
@@ -101,7 +101,7 @@ export class ManagementBridgeManager {
     await transport.handleRequest(req, res, body)
   }
   /** Allocate an unguessable authenticated session endpoint and HTTP MCP config; reject disposed managers, listener failure. Caller must dispose the returned lease. */
-  async create(handler: Handler, options: { name?: string; tools?: readonly Tool[] } = {}): Promise<ManagementBridgeLease> {
+  async create(handler: Handler, options: { name?: string; tools?: readonly Tool[]; aliases?: readonly string[] } = {}): Promise<ManagementBridgeLease> {
     if (this.closed) throw new HarnessSdkError('CLIENT_DISPOSED')
     const port = await this.listen()
     if (this.closed) throw new HarnessSdkError('CLIENT_DISPOSED')
@@ -109,7 +109,7 @@ export class ManagementBridgeManager {
     const tools = options.tools ?? MANAGEMENT_TOOLS
     const path = `/mcp/${randomBytes(24).toString('hex')}`
     const credential = randomBytes(32).toString('hex')
-    const lease: Lease = { credential, handler, serverName: name, tools, active: new Set(), disposed: false, requests: 0 }
+    const lease: Lease = { credential, handler, serverName: name, tools, aliases: new Set(options.aliases), active: new Set(), disposed: false, requests: 0 }
     this.leases.set(path, lease)
     const url = `http://127.0.0.1:${port}${path}`
     const config: McpServer = { type: 'http', name, url, headers: { Authorization: `Bearer ${credential}` } }

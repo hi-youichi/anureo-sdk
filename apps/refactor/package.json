@@ -1,6 +1,6 @@
 {
   "name": "@anureo/refactor",
-  "version": "0.3.16",
+  "version": "0.3.17",
   "description": "Graph-assisted code refactoring with parallel agents in separate Git worktrees",
   "license": "Apache-2.0",
   "repository": {
@@ -25,7 +25,7 @@
     "@anureo/adapter-hermes": "workspace:*",
     "@anureo/adapter-pi": "workspace:*",
     "@anureo/sdk": "workspace:*",
-    "@anureo/workflow": "workspace:*",
+    "@anureo/compose": "workspace:*",
     "zod": "4.6.7"
   },
   "optionalDependencies": { "@youichi/repograph": "0.1.1" },

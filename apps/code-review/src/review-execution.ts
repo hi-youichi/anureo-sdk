@@ -1,5 +1,5 @@
 import { HarnessSdkError, type Client } from '@anureo/sdk'
-import { agent, parallel } from '@anureo/workflow'
+import { agent, parallel } from '@anureo/compose'
 import type { ReviewAngle } from './angles'
 import { reviewFailure } from './errors'
 import type { ReviewProgress } from './progress'

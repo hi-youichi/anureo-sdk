@@ -1,7 +1,7 @@
 import { HarnessCatalogService } from "./catalog";
 import { createOwnedSwarmClient } from "./swarm-client";
-import { swarmWorkflowOptions } from "./swarm-workflows";
-import type { SwarmWorkflowOptions } from "@anureo/adapter-swarm";
+import { swarmComposeOptions } from "./swarm-workflows";
+import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
 import { publicSubagents, registerSubagent, inlineSubagentHistory, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
 import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
 import { randomUUID } from "node:crypto";
@@ -30,6 +30,8 @@ export type RuntimeAuthStatus="unknown"|"required"|"ready";
 export interface RuntimeRegistration {
   discoverSubagents?:SubagentDiscoveryPort;
   readSubagentHistory?:SubagentHistoryPort;
+  /** Release shared read-only subagent resources owned by this registration. */
+  disposeSubagentReader?:()=>Promise<void>;
   id:string;adapterId:string;providerId?:string;name?:string;authStatus?:RuntimeAuthStatus;version?:string;capabilities?:Capabilities;available?:boolean;reason?:string;maxConcurrency?:number;ownedRuntime?:boolean;
   /** Builds one Client per live session; createClient initializes and negotiates native-lifecycle before anything opens on it. */
   create:(context?:{commandOutputPrivacy:SecretRedactor})=>Client|Promise<Client>;
@@ -131,7 +133,8 @@ export class HarnessHost {
   private shuttingDown=false;
   private storageClosed=false;
   private readonly inFlight=new Set<Promise<unknown>>();
-  private readonly subagentDiscovery=new Map<string,Promise<void>>();
+  private readonly subagentDiscovery=new Map<string,{discover:SubagentDiscoveryPort;pending:Promise<void>}>();
+  private readonly subagentReaderCleanup=new Map<NonNullable<RuntimeRegistration['disposeSubagentReader']>,Promise<void>>();
   private readonly repairedSubagentSessions=new Set<string>();
   private readonly closedResults=new Map<string,OperationResult>();
   private closing?:Promise<void>;
@@ -906,8 +909,8 @@ export class HarnessHost {
       if(record.executionMode==='swarm') {
         // Workspace workflow files load per open; a broken file reports through onError and
         // leaves the session usable without workflows instead of failing the open.
-        let workflows:SwarmWorkflowOptions|undefined;try{workflows=await swarmWorkflowOptions(record.cwd);}catch{this.options.onError?.("SWARM_WORKFLOW_LOAD_FAILED");}
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,workflows,()=>descriptor.create(context));
+        let compose:SwarmComposeOptions|undefined;try{compose=await swarmComposeOptions(record.cwd);}catch{this.options.onError?.("SWARM_WORKFLOW_LOAD_FAILED");}
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;
@@ -1019,12 +1022,13 @@ export class HarnessHost {
     const discover=this.runtimes.find(runtime=>runtime.id===record.runtimeConfigId&&runtime.available!==false)?.discoverSubagents;
     if(!parentNativeRef||!discover)return;
     const key=`${record.id}:${record.bindingGeneration??1}`;
-    let pending=this.subagentDiscovery.get(key);
-    if(!pending){
-      pending=(async()=>{
+    let flight=this.subagentDiscovery.get(key);
+    if(flight?.discover!==discover){
+      const pending=(async()=>{
         let children:Awaited<ReturnType<SubagentDiscoveryPort>>;
         try{children=await discover({parentNativeRef,cwd:record.cwd});}
         catch(cause){if(hostError(cause).code==='CAPABILITY_UNSUPPORTED')return;throw historyReadError(cause);}
+        if(this.runtimes.find(runtime=>runtime.id===record.runtimeConfigId&&runtime.available!==false)?.discoverSubagents!==discover)return;
         const current=this.store.session(record.id);
         if((current.bindingGeneration??1)!==(record.bindingGeneration??1)||current.binding.nativeRef?.value!==parentNativeRef.value)return;
         for(const child of children){
@@ -1032,10 +1036,11 @@ export class HarnessHost {
           const previous=current.nativeSubagents?.find(entry=>entry.nativeRef.value===child.id&&entry.runtimeConfigId===current.runtimeConfigId&&entry.bindingGeneration===(current.bindingGeneration??1));
           this.observeSubagent(current,{id:`discovered:${child.id}`,type:'subagent',subagentId:child.id,state:previous?.summary.status==='disconnected'?'running':previous?.summary.status??'running',...(child.name?{name:child.name}:{}),...(child.task?{task:child.task}:{})});
         }
-      })().finally(()=>this.subagentDiscovery.delete(key));
-      this.subagentDiscovery.set(key,pending);
+      })().finally(()=>{if(this.subagentDiscovery.get(key)?.pending===pending)this.subagentDiscovery.delete(key);});
+      flight={discover,pending};
+      this.subagentDiscovery.set(key,flight);
     }
-    await pending;
+    await flight.pending;
   }
   private observeSubagent(record:SessionRecord,item:Extract<Item,{type:'subagent'}>,parentTurnId?:string,preserveLifecycle=false) {
     const result=registerSubagent(this.store,record,this.redactor(record.id).item(item) as Extract<Item,{type:'subagent'}>,!!this.runtimes.find(runtime=>runtime.id===record.runtimeConfigId&&runtime.available!==false)?.readSubagentHistory,parentTurnId,preserveLifecycle);
@@ -1211,20 +1216,35 @@ export class HarnessHost {
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");
       const ids=new Set<string>();
       for(const registration of next){if(!registration.id||ids.has(registration.id)||!registration.adapterId||typeof registration.create!=="function")throw new HostError("HOST_CONFIG_INVALID");ids.add(registration.id);}
-      this.runtimes=[...next];this.catalog.replace(this.runtimes);await this.notifyCatalogChanged();await this.notifyCatalogSnapshot(this.runtimes.map(r=>r.id),["runtime"]);
+      const previous=this.runtimes;
+      this.runtimes=[...next];this.catalog.replace(this.runtimes);
+      this.releaseSubagentReaders(previous,new Set(next.map(runtime=>runtime.disposeSubagentReader)));
+      await this.notifyCatalogChanged();await this.notifyCatalogSnapshot(this.runtimes.map(r=>r.id),["runtime"]);
     });
     this.catalogRefresh=refreshed;return refreshed;
+  }
+  private releaseSubagentReaders(runtimes:RuntimeRegistration[],retained:ReadonlySet<RuntimeRegistration['disposeSubagentReader']> = new Set()):void {
+    for(const {disposeSubagentReader:dispose} of runtimes){
+      if(!dispose||retained.has(dispose)||this.subagentReaderCleanup.has(dispose))continue;
+      const task=Promise.resolve().then(dispose).catch(cause=>{
+        try{this.options.onError?.(hostError(cause).code);}catch{}
+      }).finally(()=>this.subagentReaderCleanup.delete(dispose));
+      this.subagentReaderCleanup.set(dispose,task);
+    }
   }
   disconnect(connectionId:string):void {this.snapshotScopes.delete(connectionId);this.catalogScopes.delete(connectionId);this.initialized.delete(connectionId);for(const [id,sub] of this.subscriptions){if(sub.connection.id===connectionId){sub.active=false;this.subscriptions.delete(id);}}}
   close():Promise<void> {this.shuttingDown=true;if(this.bootstrapRetry)clearTimeout(this.bootstrapRetry);return this.closing??=this.performClose();}
   private async performClose():Promise<void> {
-    for(const sub of this.subscriptions.values())sub.active=false;this.subscriptions.clear();this.initialized.clear();this.catalogScopes.clear();this.snapshotScopes.clear();await this.catalog.close();
+    for(const sub of this.subscriptions.values())sub.active=false;this.subscriptions.clear();this.initialized.clear();this.catalogScopes.clear();this.snapshotScopes.clear();
+    this.releaseSubagentReaders(this.runtimes);
+    await this.catalog.close();
     const limit=this.options.shutdownTimeoutMs??10_000;
     const drain=async(pending:Promise<unknown>[])=>{
       let timer:ReturnType<typeof setTimeout>|undefined;
       try{await Promise.race([Promise.allSettled(pending),new Promise<void>(resolve=>{timer=setTimeout(resolve,limit);})]);}finally{if(timer)clearTimeout(timer);}
     };
-    await drain([...this.live.values()].map(async live=>{await this.disposeLive(live).catch(()=>{});await live.reader.return?.();await live.pump.catch(()=>{});}));
+    const liveCleanup=[...this.live.values()].map(async live=>{await this.disposeLive(live).catch(()=>{});await live.reader.return?.();await live.pump.catch(()=>{});});
+    await drain([...this.subagentReaderCleanup.values(),...liveCleanup]);
     await drain([...this.inFlight]);
     try{for(const {row,value} of this.store.incomplete()){
       const ended:OperationResult=row.phase==="accepted"&&value.state==="accepted"?{...value,state:"failed",outcomeUnknown:false,error:{code:"NOT_DISPATCHED",message:"NOT_DISPATCHED",retryable:false,outcomeUnknown:false}}:this.unknownResult(value);
