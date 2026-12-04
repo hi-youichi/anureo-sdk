@@ -6,6 +6,12 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.18] - 2026-12-04
+
+- Restore command, file-change, and external MCP activity in Swarm main-agent
+  sessions, including live output and persisted history. Compose and Bee
+  activity continue to use the existing Swarm events.
+
 ## [0.3.17] - 2026-12-02
 
 - Introduce Anureo Compose as `@anureo/compose`, with `runDurable` for

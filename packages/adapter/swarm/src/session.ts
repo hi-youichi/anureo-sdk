@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { HarnessSdkError, type BackendSession, type Session, type SessionEventSink, type SessionMethod, type TurnResult } from '@anureo/sdk'
 import type { AhpRequestMap, AhpResultMap, Capabilities, SessionOpenParams, TurnCompletedEvent } from '@anureo/protocol'
-import { relayMessages } from './events'
+import { relayMainItems } from './events'
 import { executionError, releaseSession, SwarmExecution } from './execution'
 import type { BeeProfileRegistry, BeeProfileScope } from './profiles'
 import type { BeeManager } from './bee-manager'
@@ -120,7 +120,7 @@ export class SwarmSession implements BackendSession {
       if (mention && !request) return assignmentFailure('SWARM_BEE_TASK_REQUIRED', `Provide a task after @${label}`)
       const result = await execution.submit(this.main, {
         input: mention ? `Delegate this request to fixed bee ${mention[2]}${registration?.source ? ` with profileScope=${registration.source.scope}` : ''} before answering.\n${request}` : input,
-      }, relayMessages(this.sink, id))
+      }, relayMainItems(this.sink, id, this.bridge.config.name))
       return result
     } finally {
       await this.settle(id)

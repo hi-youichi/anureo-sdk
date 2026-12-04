@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { swarmWorkflowOptions } from '../src/swarm-workflows'
 import { createScriptedAdapter } from '@anureo/conformance'
 import { createClient } from '@anureo/sdk'
-import type { McpServer } from '@anureo/protocol'
+import type { McpServer, ToolCallItem } from '@anureo/protocol'
 import { HarnessHost, type HostConnection } from '../src/host'
 import { HarnessStore } from '../src/sqlite-bun'
 import type { HostEvent } from '../src/protocol'
@@ -29,7 +29,7 @@ test('discovers legacy and default registrations from the existing Host director
   }
 })
 
-test('Host pushes and replays activity from a conversational Compose MCP call', async () => {
+test('Host pushes and replays Swarm main tools and Compose activity without duplicate management calls', async () => {
   const project = await mkdtemp(join(tmpdir(), 'anureo-host-compose-events-'))
   const store = new HarnessStore(':memory:')
   let endpoint: Extract<McpServer, { type: 'http' }> | undefined
@@ -59,7 +59,21 @@ test('Host pushes and replays activity from a conversational Compose MCP call', 
             if (request.method !== 'input/submit' || !request.params.input.some(part => part.type === 'text' && part.text === 'Review my changes')) return
             const turnId = 'native-main'
             await sink.emit({ type: 'turn/started', payload: { turnId } })
+            const command: ToolCallItem = { id: 'native-command', type: 'toolCall', kind: 'command', title: 'Check changes', status: 'running' }
+            await sink.emit({ type: 'item/started', payload: { item: command } }, { turnId })
+            await sink.emit({ type: 'item/delta', payload: { itemId: command.id, kind: 'output', text: 'Check failed' } }, { turnId })
+            await sink.emit({ type: 'item/completed', payload: { item: { ...command, status: 'failed', output: 'Check failed', extensions: { toolExecution: { exitCode: 1 } } } } }, { turnId })
+            await sink.emit({ type: 'item/completed', payload: { item: {
+              id: 'native-edit', type: 'toolCall', kind: 'fileChange', title: 'Edit file', status: 'completed',
+              locations: [{ path: 'example.ts' }],
+            } } }, { turnId })
+            const management: ToolCallItem = {
+              id: 'native-compose', type: 'toolCall', kind: 'mcp', title: 'Run Compose', status: 'running',
+              mcp: { server: 'anureo-swarm', tool: 'compose_run' },
+            }
+            await sink.emit({ type: 'item/started', payload: { item: management } }, { turnId })
             const { runId } = await call('compose_run', { composeId: 'review' })
+            await sink.emit({ type: 'item/completed', payload: { item: { ...management, status: 'completed' } } }, { turnId })
             const status = await call('compose_status', { runId, timeoutMs: 3000 })
             expect(status.status).toBe('completed')
             await sink.emit({ type: 'item/completed', payload: { item: { type: 'agentMessage', id: 'answer', phase: 'final', text: 'Review complete' } } }, { turnId })
@@ -100,13 +114,24 @@ test('Host pushes and replays activity from a conversational Compose MCP call', 
     })
     await finished.promise
     const results = events.flatMap(event => event.type === 'item/completed' ? [event.payload.item] : [])
-    const card = results.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+    const command = results.find(item => item.type === 'toolCall' && item.kind === 'command')
+    expect(command).toMatchObject({ status: 'failed', output: 'Check failed', extensions: { toolExecution: { exitCode: 1 } } })
+    expect(command?.id).not.toBe('native-command')
+    const commandEvents = events.filter(event => event.type === 'item/delta' ? event.payload.itemId === command?.id :
+      (event.type === 'item/started' || event.type === 'item/completed') && event.payload.item.id === command?.id)
+    expect(commandEvents.map(event => event.type)).toEqual(['item/started', 'item/delta', 'item/completed'])
+    expect(results.find(item => item.type === 'toolCall' && item.kind === 'fileChange')).toMatchObject({
+      status: 'completed', locations: [{ path: 'example.ts' }],
+    })
+    const cards = results.filter(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+    expect(cards).toHaveLength(1)
+    const [card] = cards
     expect(card).toMatchObject({ extensions: { swarm: { compose: { status: 'completed', composeId: 'review' } } } })
     expect(results.find(item => item.type === 'subagent')).toMatchObject({
       extensions: { coworkSubagent: { canOpen: true }, swarm: { compose: { runItemId: card?.id } } },
     })
     const persisted = await host.request(connection, 'hx.events.read', { sessionId, afterSeq: 0 })
-    expect(persisted.events.some(({ event }) => event.type === 'item/completed' && event.payload.item.id === card?.id)).toBe(true)
+    expect(persisted.events.map(({ event }) => event)).toEqual(events)
   } finally {
     await host.close()
     await rm(project, { recursive: true, force: true })

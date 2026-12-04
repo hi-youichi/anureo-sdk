@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AhpEvent, AhpEventPayload, Item } from '@anureo/protocol'
 import type { EventScope, SessionEventSink } from '@anureo/sdk'
-import { relayMemberItems } from '../src/events'
+import { relayMainItems, relayMemberItems } from '../src/events'
 
 const event = (payload: AhpEventPayload): AhpEvent => ({ sessionId: 'native', streamId: 'native', seq: 1, timestamp: '2026-11-17T00:00:00Z', turnId: 'native-turn', ...payload }) as AhpEvent
 function capture() {
@@ -9,6 +9,30 @@ function capture() {
   const sink = { async emit(event: AhpEventPayload, scope?: EventScope) { events.push(structuredClone({ event, scope })) } } as SessionEventSink
   return { events, sink }
 }
+
+test('main relay maps tool patches and keeps external MCP calls with management tool names', async () => {
+  const { events, sink } = capture()
+  const relay = relayMainItems(sink, 'outer-turn', 'anureo-swarm')
+  const parent = { id: 'parent', type: 'agentMessage', phase: 'commentary', text: '' } as const
+  const tool = {
+    id: 'external', parentItemId: parent.id, type: 'toolCall', kind: 'mcp', title: 'Run task', status: 'running',
+    mcp: { server: 'external', tool: 'compose_run' },
+  } as const
+  await relay(event({ type: 'item/started', payload: { item: parent } }))
+  await relay(event({ type: 'item/started', payload: { item: tool } }))
+  await relay(event({ type: 'item/delta', payload: { itemId: tool.id, kind: 'patch', value: { ...tool, output: { progress: 1 } } } }))
+  await relay(event({ type: 'item/completed', payload: { item: { ...tool, status: 'completed', output: { progress: 2 } } } }))
+
+  const [message, started, patch, completed] = events.map(entry => entry.event)
+  if (message?.type !== 'item/started' || started?.type !== 'item/started') throw new Error('Expected main item starts')
+  const id = started.payload.item.id
+  expect(started.payload.item).toMatchObject({ parentItemId: message.payload.item.id, mcp: tool.mcp })
+  expect(patch).toEqual({
+    type: 'item/delta', payload: { itemId: id, kind: 'patch', value: { ...tool, id, parentItemId: message.payload.item.id, output: { progress: 1 } } },
+  })
+  expect(completed).toMatchObject({ type: 'item/completed', payload: { item: { id, status: 'completed', output: { progress: 2 } } } })
+  expect(events.every(entry => entry.scope?.turnId === 'outer-turn')).toBe(true)
+})
 
 test('member relay maps all item identities, nested parents, patches and output deltas', async () => {
   const { events, sink } = capture()

@@ -1,24 +1,39 @@
 import { randomUUID } from 'node:crypto'
-import type { AhpEvent, AgentMessageItem, Item } from '@anureo/protocol'
+import type { AhpEvent, AgentMessageItem, Item, JsonValue, ToolCallItem } from '@anureo/protocol'
 import type { SessionEventSink } from '@anureo/sdk'
 
-/** Re-publish assistant messages with swarm identities. The outer turn owns its terminal event. */
-export function relayMessages(sink: SessionEventSink, turnId: string) {
-  const ids = new Map<string, string>()
+/** Relay the main agent's messages and tools under the outer turn. Swarm emits its own management activity. */
+export function relayMainItems(sink: SessionEventSink, turnId: string, managementServer: string) {
+  const items = new Map<string, { id: string; type: 'agentMessage' | 'toolCall' }>()
   const scope = { turnId }
+  const mapTool = (source: ToolCallItem, id: string): ToolCallItem => ({
+    ...source,
+    id,
+    parentItemId: source.parentItemId ? items.get(source.parentItemId)?.id : undefined,
+  })
+
   return async (event: AhpEvent) => {
     if (event.type === 'item/started' || event.type === 'item/completed') {
       const source = event.payload.item
-      if (source.type !== 'agentMessage') return
-      const id = ids.get(source.id) ?? randomUUID()
-      ids.set(source.id, id)
-      const item: AgentMessageItem = { id, type: 'agentMessage', text: source.text, phase: source.phase }
+      if (source.type !== 'agentMessage' && source.type !== 'toolCall') return
+      if (source.type === 'toolCall' && source.mcp?.server === managementServer) return
+      const id = items.get(source.id)?.id ?? randomUUID()
+      items.set(source.id, { id, type: source.type })
+      const item: AgentMessageItem | ToolCallItem = source.type === 'toolCall'
+        ? mapTool(source, id)
+        : { id, type: 'agentMessage', text: source.text, phase: source.phase }
       await sink.emit({ type: event.type, payload: { item } }, scope)
     } else if (event.type === 'item/delta') {
-      const { itemId, kind, text } = event.payload
-      const id = ids.get(itemId)
-      if (id && kind === 'text') {
-        await sink.emit({ type: 'item/delta', payload: { itemId: id, kind, text } }, scope)
+      const { itemId, kind, text, value } = event.payload
+      const mapped = items.get(itemId)
+      if (!mapped) return
+      if (kind === (mapped.type === 'toolCall' ? 'output' : 'text')) {
+        await sink.emit({ type: 'item/delta', payload: { itemId: mapped.id, kind, text } }, scope)
+      } else if (mapped.type === 'toolCall' && kind === 'patch' && value && typeof value === 'object' && !Array.isArray(value) && value.type === 'toolCall') {
+        // The backend SDK validates typed patches as full item snapshots before publishing them.
+        const source = value as unknown as ToolCallItem
+        if (source.mcp?.server === managementServer) return
+        await sink.emit({ type: 'item/delta', payload: { itemId: mapped.id, kind, value: mapTool(source, mapped.id) as unknown as JsonValue } }, scope)
       }
     }
   }
