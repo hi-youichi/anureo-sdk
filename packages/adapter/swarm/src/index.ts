@@ -16,7 +16,7 @@ import { HookRunner, type SwarmHookOptions, type HookContext } from './hooks'
 import { parseSwarmComposeOptions, type SwarmComposeOptions } from './compose/types'
 import { ComposeRunner } from './compose/runner'
 import { MANAGEMENT_TOOLS } from './management-tools'
-import { MEMBER_SERVER_NAME, MEMBER_COMPOSE_TOOLS, COMPOSE_TOOLS } from './compose/tools'
+import { MEMBER_SERVER_NAME, MEMBER_COMPOSE_TOOLS, mainComposeTools } from './compose/tools'
 export type { SwarmHooks, SwarmHookOptions, HookContext, HookDiagnostic, SwarmAssignment, AssignmentRevisionPin, DelegationSnapshot, TaskSnapshot, AssessmentSnapshot, TurnSnapshot, BeforeDelegateResult, Immutable } from './hooks'
 
 export { parseBeeProfile, type BeeProfile, type BeeProfileScope, type BeeProfileSource, type BeeProfileRegistration, type BeeProfileReference } from './profiles'
@@ -92,6 +92,7 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
   const availableModels = modelInstructions(defaultBackend, [...memberBackends.keys()].map(key => ({ key, backend: backendFor(key) })))
   const reviewHooks = new HookRunner(options)
   const reviews = options.profileReview && new ProfileReviews(options.profileReview.onResult, options.profileReview.feedback, reviewHooks)
+  if (options.compose !== undefined && options.workflows !== undefined) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Use either compose or the deprecated workflows option')
   const compose = parseSwarmComposeOptions(options.compose ?? options.workflows)
   if (options.profiles !== undefined && options.profileEntries !== undefined) throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'Use either profiles or profileEntries')
   const profiles = new BeeProfileRegistry(options.profileEntries ?? (options.profiles ?? []).map(profile => ({ profile })))
@@ -123,7 +124,7 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
         catch (cause) { return { isError: true, content: [{ type: 'text' as const, text: `${sdkError(cause).code}: ${cause instanceof Error ? cause.message : 'SWARM_TOOL_FAILED'}` }] } }
       }
       const defaultStepRole = memberBackends.has('workflow') && !memberBackends.has('compose') ? 'workflow' : 'compose'
-      const runner = compose ? new ComposeRunner({ members, params, sink, options: compose, resolveBackend: backendFor, defaultStepRole }) : undefined
+      const runner = compose ? new ComposeRunner({ members, params, sink, options: compose, resolveBackend: backendFor, defaultStepRole, settleTimeoutMs: limits.settleTimeoutMs }) : undefined
       if (runner) members.compose = {
         attachMemberServer: async beeId => bridges.create(
           (name, args, signal) => wrapTool(runner.memberCall(beeId, name, args, signal)),
@@ -131,9 +132,9 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
       }
       const bridge = await bridges.create((name, args, signal) => wrapTool(
         runner && /^(compose|workflow)_/.test(name) ? runner.callMain(name, args, signal) : members.call(name, args, signal)),
-        ...(compose ? [{ tools: [...MANAGEMENT_TOOLS, ...COMPOSE_TOOLS], aliases: ['workflow_list', 'workflow_run', 'workflow_status'] }] : []))
+        ...(compose ? [{ tools: [...MANAGEMENT_TOOLS, ...mainComposeTools(!!compose.loadFile)], aliases: ['workflow_list', 'workflow_run', 'workflow_status'] }] : []))
       try {
-        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(profiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
+        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(profiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
         if (disposed) { await releaseSession(main); throw new HarnessSdkError('RUNTIME_DISPOSED') }
         const session = new SwarmSession(params, sink, capabilities, main, members, bridge, profiles, () => { sessions.delete(session) }, runner)
         sessions.add(session)

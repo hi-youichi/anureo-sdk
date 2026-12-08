@@ -15,7 +15,7 @@ async function directiveTurn(session: Session, input: string): Promise<Record<st
   const payload = payloadOf(result.text)
   if (result.status === 'failed') {
     const error = result.error
-    throw new HarnessSdkError(error?.code ?? 'SWARM_WORKFLOW_FAILED', error?.message ?? 'The workflow run failed', false, error?.outcomeUnknown, payload as never)
+    throw new HarnessSdkError(error?.code ?? 'SWARM_COMPOSE_FAILED', error?.message ?? 'The Compose run failed', false, error?.outcomeUnknown, payload as never)
   }
   return payload ?? { status: result.status }
 }

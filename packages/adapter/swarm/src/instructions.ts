@@ -1,6 +1,6 @@
 import type { BeeProfileRegistry } from './profiles'
 
-export function mainInstructions(profiles: BeeProfileRegistry, roles: readonly string[], custom?: string, models?: string, compose?: readonly { id: string; description: string; revision: string }[]): string {
+export function mainInstructions(profiles: BeeProfileRegistry, roles: readonly string[], custom?: string, models?: string, compose?: readonly { id: string; description: string; revision: string }[], composeFiles = false): string {
   return [
     'You are the main assistant of a swarm. Maintain a continuous conversation with the user and own the final outcome.',
     'Understand the goal, constraints, authorization, and prior decisions. Act on clear requests; clarify only material missing information.',
@@ -41,6 +41,7 @@ export function mainInstructions(profiles: BeeProfileRegistry, roles: readonly s
       'When the user’s request clearly matches a registered Compose task within their authorization, use compose_list to check its inputs and call compose_run with composeId and args from the conversation. Ask only when task selection or required arguments are materially unclear.',
       'compose_run returns a runId immediately. Wait for a terminal compose_status using a bounded timeoutMs before reporting results. An ending turn cancels unfinished steps. Resume a known journal with compose_run and resumeFrom when requested.',
     ] : []),
+    composeFiles ? 'For an authorized Compose file, write a default registration under .anureo/compose/ and call compose_run with its workspace-relative path and JSON args in the same turn. Call the supplied ctx.beer(prompt, options) so steps appear as bees in this session.' : '',
     custom ? `Application instructions:\n${custom}` : '',
   ].filter(Boolean).join('\n\n')
 }

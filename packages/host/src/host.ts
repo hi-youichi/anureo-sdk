@@ -61,6 +61,8 @@ export interface HostOptions {
   /** Rebuild an independent catalog; failure preserves the installed catalog. */
   loadRuntimes?:()=>Promise<RuntimeRegistration[]>;
   projectRoot:(id:string)=>string|undefined|Promise<string|undefined>;
+  /** Opt in a trusted workspace to executing Compose files with the Host process permissions. */
+  allowComposeFiles?:(context:{projectId:string;ownerId:string;cwd:string})=>boolean|Promise<boolean>;
   can:(principal:Principal,projectId:string,minimum:Role)=>boolean|Promise<boolean>;
   applicationAuthorization?:boolean;
   maxNotificationEvents?:number;maxNotificationBytes?:number;
@@ -907,9 +909,11 @@ export class HarnessHost {
       const cached=record.executionMode==='swarm'?this.catalog.view(descriptor.id,true):undefined;
       const backend=await descriptor.create(context);
       if(record.executionMode==='swarm') {
-        // Workspace workflow files load per open; a broken file reports through onError and
-        // leaves the session usable without workflows instead of failing the open.
-        let compose:SwarmComposeOptions|undefined;try{compose=await swarmComposeOptions(record.cwd);}catch{this.options.onError?.("SWARM_WORKFLOW_LOAD_FAILED");}
+        let compose:SwarmComposeOptions|undefined;
+        try{
+          const allowFiles=await this.options.allowComposeFiles?.({projectId:record.projectId,ownerId:record.ownerId,cwd:record.cwd});
+          compose=await swarmComposeOptions(record.cwd,{allowFiles,onDiscoveryError:()=>this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED")});
+        }catch{this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED");}
         client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}

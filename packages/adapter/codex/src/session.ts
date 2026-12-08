@@ -16,6 +16,7 @@ import type { CodexAdapterOptions } from './options'
 
 /** One spawn child observed through thread/started; nickname/role enrich adapter thread discovery. */
 type DiscoveredSubagent = { parentThreadId: string; agentNickname?: string; agentRole?: string; forkedFromId?: string }
+type GoalMethod = 'goal/set' | 'goal/clear' | 'goal/pause' | 'goal/resume'
 
 function codexGoal(value: unknown, turnId?: string): GoalState {
   if (value === null) return { goal: null, status: 'cleared' }
@@ -35,6 +36,7 @@ export class CodexBackendSession implements BackendSession {
   /** Session-local capability copy; missing optional native methods revoke support through the sink. */
   readonly capabilities: Capabilities
   private goalRevision = 0
+  private controllingGoal = false
   /** Live state used by OutputSession at SDK attachment. Clone it to retain an independent snapshot. */
   state: SessionState
   /** Seed ready state from validated open parameters. Binding and capability clones can throw before transport attachment. */
@@ -125,23 +127,9 @@ export class CodexBackendSession implements BackendSession {
       case 'goal/set':
       case 'goal/clear':
       case 'goal/pause':
-      case 'goal/resume': {
-        const disableGoal = () => { this.capabilities.goal = { actions: [] } }
-        const revision = this.goalRevision
-        let goal: GoalState
-        if (method === 'goal/clear') {
-          await this.optional('thread/goal/clear', { threadId: this.threadId }, disableGoal)
-          goal = codexGoal(null)
-        } else {
-          const requested = method === 'goal/set' ? (p as AhpRequestMap['goal/set']).goal : { status: method === 'goal/pause' ? 'paused' : 'active' }
-          const nativeGoal = Object.fromEntries(Object.entries(requested).filter(([key]) => ['objective', 'status', 'tokenBudget'].includes(key)))
-          const value = record(await this.optional('thread/goal/set', { ...nativeGoal, threadId: this.threadId }, disableGoal))
-          goal = codexGoal(value.goal)
-        }
-        if (this.goalRevision === revision) this.state.goal = goal
-        result = this.state.goal ?? goal
+      case 'goal/resume':
+        result = await this.controlGoal(method, method === 'goal/set' ? (p as AhpRequestMap['goal/set']).goal : undefined)
         break
-      }
       case 'compact/start': {
         await this.optional('thread/compact/start', { threadId: this.threadId }, () => { this.capabilities.compact = false })
         result = { maintenanceId: p.requestId, status: 'accepted' }
@@ -158,6 +146,69 @@ export class CodexBackendSession implements BackendSession {
     }
     return result as AhpResultMap[M]
   }
+
+  private async controlGoal(method: GoalMethod, requested?: JsonObject): Promise<GoalState> {
+    if (this.controllingGoal) throw new HarnessSdkError('SESSION_BUSY')
+    this.controllingGoal = true
+    const disableGoal = () => { this.capabilities.goal = { actions: [] } }
+    const thread = { threadId: this.threadId }
+    try {
+      if (method === 'goal/clear') {
+        const revision = this.goalRevision
+        await this.optional('thread/goal/clear', thread, disableGoal)
+        const cleared = codexGoal(null)
+        if (this.goalRevision === revision) await this.publishGoal(cleared)
+        return this.state.goal ?? cleared
+      }
+
+      const nativeGoal = requested
+        ? Object.fromEntries(Object.entries(requested).filter(([key]) => ['objective', 'status', 'tokenBudget'].includes(key)))
+        : { status: method === 'goal/pause' ? 'paused' : 'active' }
+      // An objective-only set edits a live goal. A completed goal must be cleared before
+      // creating another one because Codex's set preserves the row and its usage.
+      if (typeof nativeGoal.objective === 'string' && nativeGoal.status === undefined
+        && (await this.readGoalForSet())?.goal?.status === 'complete') {
+        const objective = nativeGoal.objective.trim()
+        const budget = nativeGoal.tokenBudget
+        if (!objective || Array.from(objective).length > 4_000
+          || (budget != null && (typeof budget !== 'number' || !Number.isSafeInteger(budget) || budget <= 0))) {
+          throw new HarnessSdkError('INVALID_PARAMS')
+        }
+        await this.optional('thread/goal/clear', thread, disableGoal)
+        await this.publishGoal(codexGoal(null))
+        nativeGoal.status = 'active'
+      }
+
+      const revision = this.goalRevision
+      const value = record(await this.optional('thread/goal/set', { ...nativeGoal, ...thread }, disableGoal))
+      const goal = codexGoal(value.goal)
+      if (this.goalRevision === revision) await this.publishGoal(goal)
+      return this.state.goal ?? goal
+    } finally {
+      this.controllingGoal = false
+    }
+  }
+
+  private async readGoalForSet(): Promise<GoalState | undefined> {
+    const revision = this.goalRevision
+    try {
+      const snapshot = record(await this.client.request('thread/goal/get', { threadId: this.threadId }))
+      if (this.goalRevision === revision && Object.hasOwn(snapshot, 'goal')) return codexGoal(snapshot.goal)
+    } catch (cause) {
+      // Older servers can reject the read on fresh threads or omit it entirely.
+      if (!(cause instanceof CodexRpcError)) throw cause
+      if (this.state.goal?.goal?.status === 'complete' && cause.rpcCode !== -32601) throw cause
+    }
+    return this.state.goal
+  }
+
+  private async publishGoal(goal: GoalState): Promise<void> {
+    // A repeated clear notification must not supersede the following set acknowledgement.
+    if (isDeepStrictEqual(this.state.goal, goal)) return
+    this.goalRevision++
+    this.state.goal = goal
+    await this.sink.emit({ type: 'session/goal', payload: goal })
+  }
   /**
    * CodexNativeAdapter.openSession registers this handler with CodexJsonlClient. The reader awaits
    * it before dispatching the next frame. Foreign-thread notifications are ignored once the local
@@ -170,12 +221,7 @@ export class CodexBackendSession implements BackendSession {
     if (typeof params.threadId === 'string' && this.threadId && params.threadId !== this.threadId) return
     if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
       if (method === 'thread/goal/updated' && !Object.hasOwn(params, 'goal')) return
-      const goal = codexGoal(method === 'thread/goal/cleared' ? null : params.goal, string(params.turnId))
-      this.goalRevision++
-      if (!isDeepStrictEqual(this.state.goal, goal)) {
-        this.state.goal = goal
-        await this.sink.emit({ type: 'session/goal', payload: goal })
-      }
+      await this.publishGoal(codexGoal(method === 'thread/goal/cleared' ? null : params.goal, string(params.turnId)))
       return
     }
     if (method === 'thread/name/updated') {

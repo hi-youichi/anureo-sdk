@@ -77,7 +77,7 @@ describe('ComposePool', () => {
     expect(late.beeId).toBe('late')
     late.release()
     await pool.settle()
-    expect(await pending).toBe('SWARM_WORKFLOW_TURN_ENDED')
+    expect(await pending).toBe('SWARM_COMPOSE_TURN_ENDED')
   })
 })
 
@@ -157,6 +157,26 @@ describe('ComposeRunner turn-end semantics', () => {
     const status = await blocked.callMain('workflow_status', { runId }) as { status: string; steps: { started: number; settled: number } }
     expect(status.status).toBe('interrupted')
     expect(status.steps.started).toBeGreaterThanOrEqual(1)
+    await blocked.close()
+    await runner.close()
+  })
+
+  test('settleTurn gives up on a step whose member never settles', async () => {
+    const delegations: Array<{ settle: (result: TurnResult) => void }> = []
+    const registration = {
+      id: 'stuck', description: 'One step that never settles', revision: '1',
+      run: async (_args: unknown, ctx: import('../src/compose/types').SwarmComposeRunContext) => await beer('hang', { client: ctx.client, cwd: ctx.cwd }),
+    }
+    const stuckOptions = parseSwarmComposeOptions({ registrations: [registration] })!
+    const runner = new ComposeRunner({ members: fakeMembers(delegations), params: { cwd } as never, sink, options: stuckOptions, resolveBackend: () => backend, settleTimeoutMs: 200 })
+    runner.beginTurn('turn')
+    await runner.start('stuck', null, { kind: 'host' })
+    for (let i = 0; i < 100 && delegations.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    expect(delegations).toHaveLength(1)
+    const started = Date.now()
+    expect(await runner.settleTurn()).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2_000)
+    // Close is bounded too and keeps the scratch journal of the still-running step.
     await runner.close()
   })
 
@@ -170,8 +190,8 @@ describe('ComposeRunner turn-end semantics', () => {
     const runner = new ComposeRunner({ members, params: { cwd } as never, sink, options, resolveBackend: () => backend })
     runner.beginTurn('turn')
     // Depth guard: a bee at depth 1 cannot nest further with maxDepth 1.
-    expect(await code(() => runner.memberCall('busy-bee', 'workflow_run', { workflowId: 'loop' }))).toBe('SWARM_WORKFLOW_DEPTH')
-    expect(await code(() => runner.memberCall('idle-bee', 'workflow_run', { workflowId: 'loop' }))).toBe('SWARM_WORKFLOW_MEMBER_IDLE')
+    expect(await code(() => runner.memberCall('busy-bee', 'workflow_run', { workflowId: 'loop' }))).toBe('SWARM_COMPOSE_DEPTH')
+    expect(await code(() => runner.memberCall('idle-bee', 'workflow_run', { workflowId: 'loop' }))).toBe('SWARM_COMPOSE_MEMBER_IDLE')
     expect(await code(() => runner.memberCall('busy-bee', 'workflow_send', { taskId: 't-child', message: 'hi', delivery: 'nextAssignment' }))).toBe('SWARM_UNKNOWN_TASK')
     await runner.close()
   })

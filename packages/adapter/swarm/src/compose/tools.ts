@@ -38,6 +38,26 @@ export const COMPOSE_TOOLS: Tool[] = [
   },
 ]
 
+/** Advertise the file form only when the Host has provided a loader. */
+export function mainComposeTools(fileExecution: boolean): readonly Tool[] {
+  if (!fileExecution) return COMPOSE_TOOLS
+  const run = COMPOSE_TOOLS[1]!
+  return [COMPOSE_TOOLS[0]!, {
+    ...run,
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    description: 'Start a registered Compose by composeId or execute a Compose file by path. Call this directly after writing the file. Returns runId; wait for a terminal compose_status before giving the final answer. Use resumeFrom to resume a prior journal.',
+    inputSchema: {
+      ...run.inputSchema,
+      required: [],
+      properties: {
+        ...run.inputSchema.properties,
+        path: { type: 'string', minLength: 1, maxLength: 1024, description: 'Workspace-relative TypeScript or JavaScript file, e.g. .anureo/compose/review.ts.' },
+      },
+      oneOf: [{ required: ['composeId'] }, { required: ['path'] }],
+    },
+  }, COMPOSE_TOOLS[2]!]
+}
+
 /** Member Compose tools, served per bee on anureo-swarm-member. */
 export const MEMBER_COMPOSE_TOOLS: Tool[] = [
   COMPOSE_TOOLS[0],
@@ -67,7 +87,7 @@ export function parseComposeTool(name: string, input: unknown, tools: readonly T
   if (!tool) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
   let args = input ?? {}
   if (legacy && canonical === 'compose_run') {
-    if (typeof args !== 'object' || Array.isArray(args) || !('workflowId' in args) || 'composeId' in args) {
+    if (typeof args !== 'object' || Array.isArray(args) || !('workflowId' in args) || 'composeId' in args || 'path' in args) {
       throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
     }
     const { workflowId, ...rest } = args

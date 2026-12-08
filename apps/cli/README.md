@@ -79,7 +79,7 @@ resolve the Swarm authoring entry point.
 npm install @anureo/cli @anureo/adapter-swarm
 ```
 
-Save the registration in `.anureo/workflows/greet.mjs`.
+Save the registration in `.anureo/compose/greet.mjs`.
 
 ```js
 import { beer } from '@anureo/adapter-swarm/compose'
@@ -105,8 +105,8 @@ run_id='paste-the-run-id-here'
 npx anureo --harness swarm --output result --resume-compose greet "$run_id"
 ```
 
-The CLI reads registrations from the working directory and `~/.anureo/workflows/`.
-Project files win when IDs match. Run journals live in `.anureo/workflow-runs/`
+The CLI reads registrations from the working directory and `~/.anureo/compose/`.
+Project files win when IDs match. Run journals live in `.anureo/compose-runs/`
 under the project root. In a Swarm session, use `/compose list`,
 `/compose run greet {"name":"Ada"}`, or `/compose resume greet <runId>`.
 See the [Compose migration guide](../../docs/workflow/migrate-to-compose.md)

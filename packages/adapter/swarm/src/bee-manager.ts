@@ -222,7 +222,7 @@ export class BeeManager {
   }
 
   composeDelegate(beeId: string, step: { task: string; context?: string; constraints?: string; expectedOutput?: string; outputSchema?: JsonSchema }, meta: ComposeTaskMeta): { taskId: string; outcome: Promise<{ state: Task['state']; result?: TurnResult }> } {
-    if (this.closed || !this.accepting || !this.turnId) throw new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED')
+    if (this.closed || !this.accepting || !this.turnId) throw new HarnessSdkError('SWARM_COMPOSE_TURN_ENDED')
     const bee = this.bees.get(beeId)
     if (!bee) throw new HarnessSdkError('SWARM_UNKNOWN_BEE')
     if (bee.busy || bee.poisoned || bee.closing) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
@@ -261,7 +261,7 @@ export class BeeManager {
 
   expireRunMessages(runId: string) {
     for (const bee of this.bees.values()) for (const message of bee.pending ?? []) {
-      if (message.runId === runId && message.state === 'queued') { message.state = 'rejected'; message.reasonCode = 'SWARM_WORKFLOW_ENDED' }
+      if (message.runId === runId && message.state === 'queued') { message.state = 'rejected'; message.reasonCode = 'SWARM_COMPOSE_ENDED' }
     }
   }
 

@@ -155,7 +155,7 @@ Swarm injects a session-isolated, authenticated local HTTP MCP server named `anu
 | `bee_cancel` | Cancels `taskId` and waits for its terminal outcome. |
 | `bee_close` | Cancels a bee's current task and releases its session. |
 | `compose_list` | Lists registered Compose tasks (`id`, `description`, `revision`, and optional `argsSchema`). Served only when `compose` is configured. |
-| `compose_run` | Starts a registered Compose task with `composeId`, optional JSON `args`, and optional `resumeFrom`. Returns `runId` immediately while bees execute within the current turn. |
+| `compose_run` | Starts a registered task by `composeId` or, when the host provides `compose.loadFile`, runs a file by `path`. Both forms accept JSON `args` and optional `resumeFrom`. Returns `runId` immediately while bees execute within the current turn. |
 | `compose_status` | Reads one run (`runId`, optional `timeoutMs` 0–30000 that waits like `bee_wait`): `status` (`running`, `completed`, `incomplete`, `failed`, `interrupted`), step counts, `taskIds` and a bounded `result`. |
 
 Members receive explicit task context rather than the main conversation history. Their prompts request read-only work; backend permissions enforce the actual sandbox. Only management tools are injected automatically; configure other member tools on their backends. When workflow execution is configured, every bee also receives a dedicated `anureo-swarm-member` server (see Workflow execution). Profile reviews run in background forks. Reusing or closing a reviewed member waits only for fork acquisition to preserve the source; full analysis and callbacks are drained at adapter disposal.
@@ -170,7 +170,7 @@ Mutating tools also accept optional `operationKey`, while `bee_send` requires it
 
 ## Anureo Compose
 
-Set `compose` on adapter options to register Compose tasks whose steps run as bees. A registration is a plain object validated by `parseSwarmComposeRegistration`. The CLI discovers registrations from `.anureo/workflows/`, with project files taking precedence over user files with the same ID. See the [CLI registration example](../../../apps/cli/README.md#run-a-registered-compose-task).
+Set `compose` on adapter options to register Compose tasks whose steps run as bees. A registration is a plain object validated by `parseSwarmComposeRegistration`. The CLI discovers registrations from `.anureo/compose/`, with project files taking precedence over user files with the same ID. See the [CLI registration example](../../../apps/cli/README.md#run-a-registered-compose-task).
 
 ```ts
 import { parallel } from '@anureo/compose'
@@ -194,6 +194,8 @@ const adapter = createSwarmAdapter({
 
 `ctx.client` is a swarm façade client: `beer(prompt, { ...options, client: ctx.client })` — and plain `agent(prompt, { client: ctx.client })` — execute each call as one bee task of the outer turn instead of an isolated session. Bees pool per `(backend route, model, instructions)`; identical keys reuse one bee and its member session across steps of the same turn. `beer()` without a swarm client degrades to `agent()`, and bee-only options (`role`, `name`, `context`, `constraints`, `expectedOutput`) on a non-swarm client fail with `SWARM_OPTION_REQUIRES_SWARM` instead of being ignored. Structured output is advertised optimistically (set `compose.outputSchema: false` to disable) and passes the prepared schema to the member turn.
 
+The Host can enable file execution for a trusted session workspace with `allowComposeFiles`. The main agent can save a module in `.anureo/compose/` and immediately call `compose_run({ path: ".anureo/compose/review.ts", args })`. The module runs with the Host process permissions. Authors can call `ctx.beer(prompt, options)` without installing an SDK package in the workspace.
+
 Host applications and both MCP surfaces share one runner per session.
 
 - **Host** — submit a directive turn: `/compose run <id> <json-args>`, `/compose resume <id> <runId>`, `/compose list`. The main agent is bypassed; the turn result text is the run status JSON. `runSwarmCompose(session, id, args)` from `@anureo/adapter-swarm/compose` wraps this.
@@ -216,7 +218,7 @@ terminal run item.
 Admission and lifecycle contracts:
 
 - Steps beyond `maxConcurrentSteps` (default 8) queue (up to `maxQueueDepthPerRun`, default 64) instead of failing; per-run delegations are capped by `maxStepsPerRun` (default 128). Workflow tasks do not consume the manual `maxTasksPerTurn`/`maxConcurrentTasks` budgets but do share the `maxBees` ceiling, waiting on bee release when full.
-- When the outer turn ends, queued and running steps are cancelled and the run is marked `interrupted`. With a `journalDirectory`, every completed step is journaled (the `@anureo/compose` journal: manifest, chained keys by prompt plus canonical options); `compose_run` with `resumeFrom` (or `/compose resume`) replays completed steps from the longest unchanged prefix and runs only the remainder. Resumed runs continue in a fresh journal directory; `compose_status` reports it as `journalRunId`. Runs without `journalDirectory` journal in memory only and cannot be resumed.
+- When the outer turn ends, queued and running steps are cancelled and the run is marked `interrupted`. With a `journalDirectory`, every completed step is journaled (the `@anureo/compose` journal: manifest, chained keys by prompt plus canonical options); `compose_run` with `resumeFrom` (or `/compose resume`) replays completed steps from the longest unchanged prefix and runs only the remainder. Resumed runs continue in a fresh journal directory; `compose_status` reports it as `journalRunId`. Runs without `journalDirectory` journal into a private per-session scratch directory that is removed when the session closes, and cannot be resumed.
 - Step prompts and fields are bounded to 256 KiB on the programmatic path. Run results are bounded to 64 KiB and status previews to 16 KiB. Bee items preserve the existing subagent nesting.
 
 ## Application lifecycle hooks

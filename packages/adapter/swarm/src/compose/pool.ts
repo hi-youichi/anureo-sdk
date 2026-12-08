@@ -35,7 +35,7 @@ export function poolKeyFor(backend: MemberBackend, model: string | undefined, in
   ])).digest('hex')
 }
 
-const turnEnded = () => new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
+const turnEnded = () => new HarnessSdkError('SWARM_COMPOSE_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
 
 /**
  * One pool per outer turn. Idle bees are reused for steps with an identical

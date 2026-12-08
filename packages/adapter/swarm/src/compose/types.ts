@@ -3,12 +3,20 @@ import { HarnessSdkError } from '@anureo/sdk'
 import type { Client } from '@anureo/sdk'
 import type { z } from 'zod'
 import { isBeeId } from '../profiles'
+import type { BeerOptions } from './beer'
+
+export type ComposeBeeOptions<S extends z.ZodObject = z.ZodObject> = Omit<BeerOptions<S>, 'client' | 'cwd' | 'permissionMode'>
 
 /** Context handed to a registered workflow run; client maps agent()/beer() onto bees. */
 export interface SwarmComposeRunContext {
   /** Swarm façade client. Pass it as AgentOptions.client so each agent()/beer() step runs as a bee. */
   readonly client: Client
   readonly cwd: string
+  /** Launch a bee using this run's client and workspace, without importing the SDK in the file. */
+  readonly beer: {
+    (prompt: string, options?: ComposeBeeOptions<never>): Promise<string | null>
+    <S extends z.ZodObject>(prompt: string, options: ComposeBeeOptions<S> & { schema: S }): Promise<z.output<S> | null>
+  }
   readonly runId: string
   /** Aborted when the outer turn ends; queued steps are cancelled, completed steps stay journaled. */
   readonly signal: AbortSignal
@@ -16,15 +24,15 @@ export interface SwarmComposeRunContext {
 
 /** A workflow file registered with the adapter. */
 export interface SwarmComposeRegistration<S extends z.ZodObject = z.ZodObject> {
-  /** Lowercase slug identifying the workflow to compose_list/compose_run and run manifests. */
+  /** Lowercase slug identifying the Compose task to compose_list/compose_run and run manifests. */
   id: string
-  /** One-line description shown to agents choosing between workflows. */
+  /** One-line description shown to agents choosing between Compose tasks. */
   description: string
   /** Bump when step semantics change; participates in the run manifest and resume validation. */
   revision: string
   /** Optional zod object validating and typing args from compose_run. */
   argsSchema?: S
-  /** Execute the workflow. Return a JSON-serializable value for compose_status and host callers. */
+  /** Execute the Compose task. Return a JSON-serializable value for compose_status and host callers. */
   run(args: z.output<S>, context: SwarmComposeRunContext): Promise<unknown>
 }
 
@@ -41,18 +49,24 @@ export interface SwarmComposeLimits {
 }
 
 export interface SwarmComposeOptions extends SwarmComposeLimits {
-  /** Nonempty; feature is disabled when omitted. */
+  /** Registered Compose tasks available by ID. */
   registrations: readonly SwarmComposeRegistration[]
-  /** Journal directory for run manifests and step journals; omit for memory-only runs. */
+  /** Optional trusted file loader. Only the main agent can run a file through MCP. */
+  loadFile?(path: string, signal: AbortSignal): Promise<SwarmComposeRegistration>
+  /** Journal directory for run manifests and step journals; omit to journal into a private scratch directory removed on session close (such runs cannot be resumed). */
   journalDirectory?: string
+  /** Optional read-only fallback for resuming runs written to the former journal directory. */
+  legacyJournalDirectory?: string
   /** Advertise turn.outputSchema to Compose steps. Optimistic default true. */
   outputSchema?: boolean
 }
 
 export interface ParsedSwarmComposeOptions {
   readonly registrations: readonly SwarmComposeRegistration[]
+  readonly loadFile?: SwarmComposeOptions['loadFile']
   readonly limits: Required<SwarmComposeLimits>
   readonly journalDirectory?: string
+  readonly legacyJournalDirectory?: string
   readonly outputSchema: boolean
 }
 
@@ -60,28 +74,29 @@ const DEFAULT_LIMITS: Required<SwarmComposeLimits> = { maxConcurrentSteps: 8, ma
 
 /** Validate one registration supplied by an embedding application or file loader. */
 export function parseSwarmComposeRegistration(value: unknown): SwarmComposeRegistration {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a registration object')
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a registration object')
   const entry = value as Record<string, unknown>
-  if (!isBeeId(entry.id)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a lowercase registration id matching ^[a-z][a-z0-9-]{0,39}$')
-  if (typeof entry.description !== 'string' || !entry.description.trim() || entry.description.length > 4000) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a nonempty description of at most 4000 characters')
-  if (typeof entry.revision !== 'string' || !entry.revision.trim() || entry.revision.length > 64) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a nonempty revision of at most 64 characters')
-  if (typeof entry.run !== 'function') throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a run function')
+  if (!isBeeId(entry.id)) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a lowercase registration id matching ^[a-z][a-z0-9-]{0,39}$')
+  if (typeof entry.description !== 'string' || !entry.description.trim() || entry.description.length > 4000) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a nonempty description of at most 4000 characters')
+  if (typeof entry.revision !== 'string' || !entry.revision.trim() || entry.revision.length > 64) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a nonempty revision of at most 64 characters')
+  if (typeof entry.run !== 'function') throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a run function')
   if (entry.argsSchema !== undefined && (typeof entry.argsSchema !== 'object' || typeof (entry.argsSchema as { safeParse?: unknown }).safeParse !== 'function')) {
-    throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'argsSchema must be a zod object')
+    throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'argsSchema must be a zod object')
   }
-  for (const key of Object.keys(entry)) if (!['id', 'description', 'revision', 'argsSchema', 'run'].includes(key)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', `Unknown registration field "${key}"`)
+  for (const key of Object.keys(entry)) if (!['id', 'description', 'revision', 'argsSchema', 'run'].includes(key)) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', `Unknown registration field "${key}"`)
   return { id: entry.id, description: entry.description, revision: entry.revision, ...(entry.argsSchema === undefined ? {} : { argsSchema: entry.argsSchema as SwarmComposeRegistration['argsSchema'] }), run: entry.run as SwarmComposeRegistration['run'] }
 }
 
 /** Validate and detach Compose options; undefined feature configuration returns undefined. */
 export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined): ParsedSwarmComposeOptions | undefined {
   if (value === undefined) return undefined
-  if (!value || typeof value !== 'object' || !Array.isArray(value.registrations) || value.registrations.length === 0) {
-    throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a nonempty registrations array')
+  if (!value || typeof value !== 'object' || !Array.isArray(value.registrations) ||
+      (value.loadFile !== undefined && typeof value.loadFile !== 'function')) {
+    throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a Compose registrations array and an optional file loader')
   }
   const registrations = value.registrations.map(parseSwarmComposeRegistration)
   const ids = new Set(registrations.map(registration => registration.id))
-  if (ids.size !== registrations.length) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Duplicate Compose id')
+  if (ids.size !== registrations.length) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Duplicate Compose id')
   const limits: Required<SwarmComposeLimits> = {
     ...DEFAULT_LIMITS,
     ...(value.maxConcurrentSteps === undefined ? {} : { maxConcurrentSteps: value.maxConcurrentSteps }),
@@ -90,16 +105,20 @@ export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined)
     ...(value.maxDepth === undefined ? {} : { maxDepth: value.maxDepth }),
   }
   for (const [key, limit] of Object.entries(limits)) {
-    if (!Number.isSafeInteger(limit) || limit < (key === 'maxDepth' ? 0 : 1)) throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', `Invalid ${key}`)
+    if (!Number.isSafeInteger(limit) || limit < (key === 'maxDepth' ? 0 : 1)) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', `Invalid ${key}`)
   }
-  if (value.journalDirectory !== undefined && (typeof value.journalDirectory !== 'string' || !value.journalDirectory.trim())) {
-    throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'Expected a nonempty journalDirectory')
+  for (const directory of [value.journalDirectory, value.legacyJournalDirectory]) {
+    if (directory !== undefined && (typeof directory !== 'string' || !directory.trim())) {
+      throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a nonempty Compose journal directory')
+    }
   }
-  if (value.outputSchema !== undefined && typeof value.outputSchema !== 'boolean') throw new HarnessSdkError('SWARM_INVALID_WORKFLOW', 'outputSchema must be boolean')
+  if (value.outputSchema !== undefined && typeof value.outputSchema !== 'boolean') throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'outputSchema must be boolean')
   return {
     registrations,
+    loadFile: value.loadFile,
     limits,
-    ...(value.journalDirectory === undefined ? {} : { journalDirectory: value.journalDirectory }),
+    journalDirectory: value.journalDirectory,
+    legacyJournalDirectory: value.legacyJournalDirectory,
     outputSchema: value.outputSchema ?? true,
   }
 }

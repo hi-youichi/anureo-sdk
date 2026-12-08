@@ -141,19 +141,18 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       }
       const discoveredModels = await loadSwarmModelCatalog(native.models, message => { if (options.verbose) io.err(`anureo: ${message}\n`) }, native.effortConfigKey)
       const modelCatalog = await applyModelGuidance(discoveredModels, backendName, project, options.homeDirectory)
-      const { loadSwarmWorkflows, workflowJournalDirectory } = await import('./workflows')
-      const workflows = await loadSwarmWorkflows(options.cwd, options.homeDirectory)
+      const { loadSwarmCompose, composeJournalDirectory, legacyComposeJournalDirectory } = await import('./workflows')
+      const composeRegistrations = await loadSwarmCompose(options.cwd, options.homeDirectory)
       if (options.verbose) {
-        for (const workflow of workflows) io.err(`anureo: Compose registration ${workflow.id} (${workflow.scope}) from ${workflow.sourceFile}\n`)
+        for (const registration of composeRegistrations) io.err(`anureo: Compose registration ${registration.id} (${registration.scope}) from ${registration.sourceFile}\n`)
       }
       adapter = createSwarmAdapter({
         backend, profileEntries: profiles, profileReview, modelCatalog,
-        ...(workflows.length > 0 ? {
-          compose: {
-            registrations: workflows.map(({ scope: _scope, sourceFile: _sourceFile, ...registration }) => registration),
-            journalDirectory: workflowJournalDirectory(project),
-          },
-        } : {}),
+        compose: {
+          registrations: composeRegistrations.map(({ scope: _scope, sourceFile: _sourceFile, ...registration }) => registration),
+          journalDirectory: composeJournalDirectory(project),
+          legacyJournalDirectory: legacyComposeJournalDirectory(project),
+        },
       })
     } else {
       adapter = nativeAdapter

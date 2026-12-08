@@ -4,6 +4,7 @@ import type { z } from 'zod'
 import { agent, isDroppedOutcome, journaledCall, prepareOutputSchema } from '@anureo/compose'
 import type { JsonValue } from '@anureo/protocol'
 import { swarmComposeClient, type SwarmComposeDelegate, type ComposeStep } from './runner'
+import type { ComposeBeeOptions, SwarmComposeRunContext } from './types'
 
 /** agent() options plus bee-specific fields; bee-only fields require a swarm Compose client. */
 export interface BeerOptions<S extends z.ZodObject = z.ZodObject> {
@@ -23,6 +24,15 @@ export interface BeerOptions<S extends z.ZodObject = z.ZodObject> {
   expectedOutput?: string
 }
 
+export function bindComposeBee(client: Client, cwd: string): SwarmComposeRunContext['beer'] {
+  function invoke(prompt: string, options?: ComposeBeeOptions<never>): Promise<string | null>
+  function invoke<S extends z.ZodObject>(prompt: string, options: ComposeBeeOptions<S> & { schema: S }): Promise<z.output<S> | null>
+  function invoke(prompt: string, options: ComposeBeeOptions = {}) {
+    return beer(prompt, { ...options, client, cwd })
+  }
+  return invoke
+}
+
 const BEER_ONLY_FIELDS = ['role', 'name', 'context', 'constraints', 'expectedOutput'] as const
 
 export function beer(prompt: string, options: BeerOptions<never> & { schema?: undefined }): Promise<string | null>
@@ -40,7 +50,7 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
   }
   if (options.permissionMode !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'permissionMode is owned by the swarm session')
   const output = options.schema === undefined ? undefined : prepareOutputSchema(options.schema)
-  if (output && !delegate.outputSchemaAdvertised) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'Swarm workflows did not advertise structured output')
+  if (output && !delegate.outputSchemaAdvertised) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'Swarm Compose did not advertise structured output')
   const canonical: JsonValue = {
     model: options.model ?? null,
     instructions: options.instructions ?? null,
@@ -72,7 +82,7 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
       return result.text
     }
     if (result.error && isDroppedOutcome(result.error, result.status)) return null
-    if (result.status === 'interrupted' && delegate.turnEnded()) throw new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
+    if (result.status === 'interrupted' && delegate.turnEnded()) throw new HarnessSdkError('SWARM_COMPOSE_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
     if (result.error) {
       const { code, message, retryable, outcomeUnknown, details } = result.error
       throw new HarnessSdkError(code, message, retryable, outcomeUnknown, details)

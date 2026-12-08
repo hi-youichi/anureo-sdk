@@ -426,6 +426,57 @@ describe('versioned controls and history', () => {
     expect(s.session.snapshot.goal).toEqual({ goal: { objective: 'finish', status: 'complete', tokensUsed: 42, completionTurnId: 'goal-turn' }, status: 'cleared' })
     expect(s.events.filter(event => event.type === 'session/goal')).toHaveLength(1)
   })
+  test('setting a Goal after completion starts a fresh native turn in the same thread', async () => {
+    const s = await setup({ scenario: 'goal-lifecycle' })
+    const set = (requestId: string, objective: string) => s.session.request('goal/set', { requestId, sessionId: 'session', goal: { objective } })
+    await set('first', 'first goal')
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/completed'))
+
+    const completed = { objective: 'first goal', status: 'complete', tokensUsed: 42, completionTurnId: 'goal-turn-1' }
+    expect(s.session.snapshot.goal?.goal).toEqual(completed)
+    expect(await rejectionOf(set('invalid', '   '))).toMatchObject({ code: 'INVALID_PARAMS' })
+    expect(s.session.snapshot.goal?.goal).toEqual(completed)
+
+    const second = set('second', 'second goal')
+    const duplicate = set('second', 'second goal')
+    expect(await second).toEqual({ goal: { objective: 'second goal', status: 'active', tokensUsed: 0 }, status: 'active' })
+    expect(await duplicate).toEqual(await second)
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/started' && event.payload.turnId === 'goal-turn-2'))
+    expect(s.session.snapshot.goal?.goal).toMatchObject({ objective: 'second goal', status: 'active', tokensUsed: 0 })
+    expect(s.events.filter(event => event.type === 'session/goal')).toContainEqual(expect.objectContaining({ payload: { goal: completed, status: 'cleared' } }))
+
+    expect(await set('edit', 'revised second goal')).toMatchObject({ goal: { objective: 'revised second goal', status: 'active' } })
+    const writes = (await s.calls()).filter(call => ['thread/goal/set', 'thread/goal/clear'].includes(call.method ?? ''))
+    expect(writes.map(call => [call.method, call.params])).toEqual([
+      ['thread/goal/set', { threadId: 'native-thread', objective: 'first goal' }],
+      ['thread/goal/clear', { threadId: 'native-thread' }],
+      ['thread/goal/set', { threadId: 'native-thread', objective: 'second goal', status: 'active' }],
+      ['thread/goal/set', { threadId: 'native-thread', objective: 'revised second goal' }],
+    ])
+  })
+  test('publishes the clear when the replacement is rejected and permits a new attempt', async () => {
+    const s = await setup({ scenario: 'goal-lifecycle-fail-set' })
+    const set = (requestId: string, objective: string) => s.session.request('goal/set', { requestId, sessionId: 'session', goal: { objective } })
+    await set('first', 'first goal')
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/completed'))
+
+    expect(await rejectionOf(set('second', 'rejected goal'))).toMatchObject({ code: 'NATIVE_RPC_ERROR', outcomeUnknown: false })
+    expect(s.session.snapshot.goal).toEqual({ goal: null, status: 'cleared' })
+    expect(await set('retry', 'second goal')).toMatchObject({ goal: { objective: 'second goal', status: 'active', tokensUsed: 0 } })
+    expect((await s.calls()).filter(call => call.method === 'thread/goal/clear')).toHaveLength(1)
+  })
+  test('does not send a replacement when the native clear has an unknown outcome', async () => {
+    const s = await setup({ scenario: 'goal-lifecycle-clear-timeout', timeoutMs: 250 })
+    const set = (requestId: string, objective: string) => s.session.request('goal/set', { requestId, sessionId: 'session', goal: { objective } })
+    await set('first', 'first goal')
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/completed'))
+
+    const second = rejectionOf(set('second', 'second goal'))
+    expect(await rejectionOf(set('concurrent', 'concurrent goal'))).toMatchObject({ code: 'SESSION_BUSY' })
+    expect(await second).toMatchObject({ code: 'REQUEST_TIMEOUT', outcomeUnknown: true })
+    const writes = (await s.calls()).filter(call => ['thread/goal/set', 'thread/goal/clear'].includes(call.method ?? ''))
+    expect(writes.map(call => call.method)).toEqual(['thread/goal/set', 'thread/goal/clear'])
+  })
   /** Pure capability assertions distinguish pre-profile conservatism from newer unverified versions, which must retain the latest known controls. */
   test('newer unverified versions keep the baseline and profiled methods; only pre-profile versions stay conservative', () => {
     const newer = codexCapabilities('0.165.0')

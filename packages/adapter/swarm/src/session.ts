@@ -93,17 +93,14 @@ export class SwarmSession implements BackendSession {
   private async run(id: string, execution: SwarmExecution, input: AhpRequestMap['input/submit']['input'], text: string): Promise<TurnResult> {
     this.members.begin(id)
     this.runner?.beginTurn(id)
-    const directive = parseComposeDirective(text)
+    // Without a Compose runner, /compose and /workflow are ordinary prompts for the main agent.
+    const directive = this.runner ? parseComposeDirective(text) : undefined
     try {
       if (directive === 'invalid') {
         return assignmentFailure('SWARM_INVALID_ARGUMENTS', 'Malformed Compose directive. Use /compose list, /compose run <id> [json] or /compose resume <id> <runId>')
       }
       if (directive) {
-        if (!this.runner && directive.kind === 'run') return assignmentFailure('SWARM_UNKNOWN_WORKFLOW', 'No Compose tasks are registered')
-        const legacy = text.startsWith('/workflow')
-        const result: TurnResult = this.runner
-          ? await this.runner.runHostDirective(directive, legacy)
-          : { status: 'completed', text: JSON.stringify(legacy ? { workflows: [] } : { composes: [] }), items: [] }
+        const result = await this.runner!.runHostDirective(directive, text.startsWith('/workflow'))
         // The outer TurnResult text is derived from final items: publish the run payload as one.
         if (result.text !== undefined) {
           const item = { id: randomUUID(), type: 'agentMessage' as const, phase: 'final' as const, text: result.text }
@@ -130,7 +127,8 @@ export class SwarmSession implements BackendSession {
   private async settle(id: string) {
     this.runner?.stopTurn()
     await this.members.settle()
-    await this.runner?.settleTurn()
+    const runsUnsettled = await this.runner?.settleTurn()
+    if (runsUnsettled) this.members.uncertain = true
     if (this.members.uncertain) throw new HarnessSdkError('SWARM_MEMBER_OUTCOME_UNKNOWN', undefined, false, true)
   }
 

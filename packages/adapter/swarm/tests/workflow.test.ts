@@ -6,7 +6,7 @@ import { beer } from '../src/compose'
 import { agent, parallel } from '@anureo/workflow'
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { mkdtemp, readdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -202,15 +202,17 @@ test('façade sessions reject permission-mode overrides so steps inherit the swa
   await client.dispose()
 })
 
-test('resume replays journaled steps without new member submissions', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'swarm-workflow-'))
+test.each(['current', 'legacy'] as const)('resume replays %s journal steps without new member submissions', async journal => {
+  const root = await mkdtemp(join(tmpdir(), 'swarm-compose-'))
+  const directory = join(root, 'compose-runs')
+  const legacyJournalDirectory = join(root, 'workflow-runs')
   const tasks: string[] = []
   const backend = await fixture(echoTask(tasks))
   const registration = {
     id: 'alpha', description: 'Single step', revision: '1',
     run: async (_args: Record<string, never>, ctx: import('../src/compose/types').SwarmComposeRunContext) => ({ a: await beer('alpha', { client: ctx.client, cwd: ctx.cwd }) }),
   }
-  const client = await swarmClient(backend.client, { registrations: [registration], journalDirectory: directory })
+  const client = await swarmClient(backend.client, { registrations: [registration], journalDirectory: directory, legacyJournalDirectory })
   const session = await client.sessions.create({ cwd })
   const first = await (await session.submit({ input: '/workflow run alpha' })).result({ timeoutMs: null })
   const firstPayload = JSON.parse(first.text!) as { runId: string; result: string }
@@ -218,6 +220,10 @@ test('resume replays journaled steps without new member submissions', async () =
   expect(tasks).toEqual(['alpha'])
   const firstItem = first.items.find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
   expect(firstItem?.status).toBe('completed')
+  if (journal === 'legacy') {
+    await mkdir(legacyJournalDirectory)
+    await rename(join(directory, firstPayload.runId), join(legacyJournalDirectory, firstPayload.runId))
+  }
   const seen = new Set([firstItem?.id])
   for (let attempt = 0; attempt < 2; attempt++) {
     const resumed = await (await session.submit({ input: `/compose resume alpha ${firstPayload.runId}` })).result({ timeoutMs: null })
@@ -351,12 +357,12 @@ test('invalid directives and unknown workflows fail the turn explicitly', async 
   expect((malformed as { error?: { code?: string } }).error?.code).toBe('SWARM_INVALID_ARGUMENTS')
   const unknown = await (await session.submit({ input: '/workflow run missing' })).result({ timeoutMs: null })
   expect(unknown.status).toBe('failed')
-  expect((unknown as { error?: { code?: string } }).error?.code).toBe('SWARM_UNKNOWN_WORKFLOW')
+  expect((unknown as { error?: { code?: string } }).error?.code).toBe('SWARM_UNKNOWN_COMPOSE')
   // Options parse rejects duplicates and unknown limit types.
   const code = (fn: () => unknown) => { try { fn() } catch (cause) { return (cause as { code?: string }).code } }
-  expect(code(() => parseSwarmComposeOptions({ registrations: [] }))).toBe('SWARM_INVALID_WORKFLOW')
-  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }, { id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }] }))).toBe('SWARM_INVALID_WORKFLOW')
-  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }], maxConcurrentSteps: 0 }))).toBe('SWARM_INVALID_WORKFLOW')
+  expect(parseSwarmComposeOptions({ registrations: [] })?.registrations).toEqual([])
+  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }, { id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }] }))).toBe('SWARM_INVALID_COMPOSE')
+  expect(code(() => parseSwarmComposeOptions({ registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }], maxConcurrentSteps: 0 }))).toBe('SWARM_INVALID_COMPOSE')
   await client.dispose()
 })
 
@@ -389,3 +395,29 @@ test('interrupt and close signal a Compose body before waiting for it to settle'
     }
   }
 }, 15_000)
+
+test('without Compose configured, /compose and /workflow prompts reach the main agent', async () => {
+  const seen: string[] = []
+  const backend = await fixture(input => { seen.push(input); return 'main answer' })
+  const client = await createClient({ adapter: createSwarmAdapter({ backend: backend.client }), identity: { adapterId: 'swarm', runtimeConfigId: 'workflow-test' } })
+  try {
+    const session = await client.sessions.create({ cwd })
+    for (const prompt of ['/workflow the migration plan', '/compose']) {
+      const result = await (await session.submit({ input: prompt })).result({ timeoutMs: 3000 })
+      expect(result.status).toBe('completed')
+      expect(result.text).toBe('main answer')
+    }
+    expect(seen).toHaveLength(2)
+  } finally {
+    await client.dispose()
+    await backend.client.dispose()
+  }
+})
+
+test('compose and the deprecated workflows option cannot both be set', async () => {
+  const backend = await fixture(echoTask([]))
+  try {
+    const compose = { registrations: [{ id: 'noop', description: 'Noop', revision: '1', run: async () => 'ok' }] }
+    expect(() => createSwarmAdapter({ backend: backend.client, compose, workflows: compose })).toThrow('Use either compose')
+  } finally { await backend.client.dispose() }
+})

@@ -6,6 +6,15 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.19] - 2026-12-08
+
+- Allow Host projects to opt in to running Compose files under
+  `.anureo/compose/` and let the CLI discover registrations there.
+- Keep Compose runs and Bee activity visible in the parent session, and
+  bound the time spent waiting for cancelled Bees to settle.
+- Start a fresh Codex Goal after the previous Goal completes while
+  keeping both in the same native conversation.
+
 ## [0.3.18] - 2026-12-04
 
 - Restore command, file-change, and external MCP activity in Swarm main-agent

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runCli, type CliDependencies } from '../src/cli'
-import { loadSwarmWorkflows } from '../src/workflows'
+import { loadSwarmCompose } from '../src/workflows'
 
 const fixture = fileURLToPath(new URL('../../../packages/adapter/swarm/tests/fake-acp.mjs', import.meta.url))
 const beerEntry = pathToFileURL(fileURLToPath(new URL('../../../packages/adapter/swarm/src/compose/index.ts', import.meta.url))).href
@@ -20,13 +20,13 @@ async function invoke(args: string[], dependencies: Pick<CliDependencies, 'cwd' 
   return { code, stdout, stderr }
 }
 
-test('discovers project workflows over user workflows with the same id', async () => {
+test('discovers project Compose tasks over user registrations with the same id', async () => {
   const root = await mkdtemp(join(tmpdir(), 'anureo-workflows-'))
   try {
     const home = join(root, 'home')
     const project = join(root, 'project')
     const userWorkflows = join(home, '.anureo', 'workflows')
-    const projectWorkflows = join(project, '.anureo', 'workflows')
+    const projectWorkflows = join(project, '.anureo', 'compose')
     await Promise.all([mkdir(userWorkflows, { recursive: true }), mkdir(projectWorkflows, { recursive: true })])
     const registration = (id: string, marker: string) => `{ id: ${JSON.stringify(id)}, description: ${JSON.stringify(marker)}, revision: '1', run: async () => ${JSON.stringify(marker)} }`
     await Promise.all([
@@ -34,7 +34,7 @@ test('discovers project workflows over user workflows with the same id', async (
       writeFile(join(projectWorkflows, 'dupe.ts'), `export const workflow = ${registration('dupe', 'project')}; export default ${registration('ignored', 'default')}`),
       writeFile(join(projectWorkflows, 'solo.ts'), `export default ${registration('solo', 'only')}`),
     ])
-    const loaded = await loadSwarmWorkflows(project, home)
+    const loaded = await loadSwarmCompose(project, home)
     expect(loaded.map(workflow => [workflow.id, workflow.scope, workflow.description])).toEqual([
       ['dupe', 'project', 'project'],
       ['solo', 'project', 'only'],
@@ -71,7 +71,7 @@ test('runs a legacy registration and resumes it through both flag names without 
     expect(JSON.parse(result.text).status).toBe('completed')
     expect(JSON.parse(JSON.parse(result.text).result).text).toContain('Hello')
     // The journal directory is created under the project .anureo tree.
-    const runsDirectory = join(project, '.anureo', 'workflow-runs')
+    const runsDirectory = join(project, '.anureo', 'compose-runs')
     const runId = JSON.parse(result.text).runId as string
     expect(await readdir(join(runsDirectory, runId))).toContain('journal.json')
     for (const flags of [
@@ -128,7 +128,7 @@ test('resumes journals written by the published 0.3.16 workflow package', async 
       }
     `)
     const journals = fileURLToPath(new URL('./fixtures/legacy-0.3.16/', import.meta.url))
-    const directory = join(project, '.anureo', 'workflow-runs')
+    const directory = join(project, '.anureo', 'compose-runs')
     for (const runId of ['completed', 'unknown']) {
       await cp(join(journals, runId), join(directory, runId), { recursive: true })
     }
@@ -173,7 +173,7 @@ test('reserved Compose directives never become prompts in projects without regis
     expect(JSON.parse(JSON.parse(listing.stdout).text)).toEqual({ composes: [] })
     const missing = await invoke([...args, '--compose', 'missing', '{"test":true}'], dependencies)
     expect(missing.code).toBe(2)
-    expect(JSON.parse(missing.stdout)).toMatchObject({ status: 'failed', error: { code: 'SWARM_UNKNOWN_WORKFLOW' } })
+    expect(JSON.parse(missing.stdout)).toMatchObject({ status: 'failed', error: { code: 'SWARM_UNKNOWN_COMPOSE' } })
   } finally {
     await rm(project, { recursive: true, force: true })
   }

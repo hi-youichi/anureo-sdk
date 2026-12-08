@@ -1,23 +1,25 @@
-// Discovers workflow registrations from user and project .anureo/workflows/.
+// Discovers Compose registrations from user and project directories.
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseSwarmComposeRegistration, type SwarmComposeRegistration } from '@anureo/adapter-swarm'
 
-export interface DiscoveredWorkflow extends SwarmComposeRegistration {
+export interface DiscoveredCompose extends SwarmComposeRegistration {
   scope: 'user' | 'project'
   sourceFile: string
 }
 
 const EXTENSIONS = ['.ts', '.js', '.mjs'] as const
 
-/** Load workflow files; project files override user files with the same id. */
-export async function loadSwarmWorkflows(cwd: string, homeDirectory = homedir()): Promise<DiscoveredWorkflow[]> {
-  const found = new Map<string, DiscoveredWorkflow>()
+/** Load Compose registrations; project files override user files with the same id. */
+export async function loadSwarmCompose(cwd: string, homeDirectory = homedir()): Promise<DiscoveredCompose[]> {
+  const found = new Map<string, DiscoveredCompose>()
   const scopes = [
     { scope: 'user', directory: join(homeDirectory, '.anureo', 'workflows') },
+    { scope: 'user', directory: join(homeDirectory, '.anureo', 'compose') },
     { scope: 'project', directory: join(cwd, '.anureo', 'workflows') },
+    { scope: 'project', directory: join(cwd, '.anureo', 'compose') },
   ] as const
   for (const { scope, directory } of scopes) {
     let files: string[]
@@ -30,9 +32,9 @@ export async function loadSwarmWorkflows(cwd: string, homeDirectory = homedir())
       try {
         module = (await import(pathToFileURL(sourceFile).href)) as Record<string, unknown>
       } catch (cause) {
-        throw new Error(`cannot load workflow ${sourceFile}: ${(cause as Error).message}`)
+        throw new Error(`cannot load Compose ${sourceFile}: ${(cause as Error).message}`)
       }
-      const candidate = module.workflow ?? module.default
+      const candidate = module.workflow ?? module.default ?? module.compose
       if (candidate === undefined) continue
       const registration = parseSwarmComposeRegistration(candidate)
       found.set(registration.id, { ...registration, scope, sourceFile })
@@ -42,6 +44,10 @@ export async function loadSwarmWorkflows(cwd: string, homeDirectory = homedir())
 }
 
 /** Default journal directory for CLI runs; kept under the project .anureo tree. */
-export function workflowJournalDirectory(cwd: string): string {
+export function composeJournalDirectory(cwd: string): string {
+  return join(cwd, '.anureo', 'compose-runs')
+}
+
+export function legacyComposeJournalDirectory(cwd: string): string {
   return join(cwd, '.anureo', 'workflow-runs')
 }

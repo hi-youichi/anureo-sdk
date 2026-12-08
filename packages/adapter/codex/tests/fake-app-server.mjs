@@ -6,6 +6,7 @@ const mode = process.env.FAKE_SCENARIO ?? 'normal'
 const threadId = 'native-thread'
 let currentTurnId = 'native-turn-1'
 let currentGoal = null
+let goalTurnCount = 0
 let counter = 0
 let allowedHistory = ['native-turn-1','native-turn-2']
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
@@ -445,18 +446,39 @@ function handleMessage(msg) {
       sendResult(msg, { goal: currentGoal })
       break
     case 'thread/goal/set': {
-      currentGoal = { objective: msg.params.objective ?? currentGoal?.objective ?? 'goal', status: msg.params.status ?? 'active' }
+      if (mode === 'goal-lifecycle-fail-set' && msg.params.objective === 'rejected goal') {
+        sendRpcError(msg, -32600, 'Replacement rejected')
+        break
+      }
+      const startsGoal = mode.startsWith('goal-lifecycle') && !currentGoal
+      currentGoal = {
+        ...currentGoal,
+        objective: msg.params.objective ?? currentGoal?.objective ?? 'goal',
+        status: msg.params.status ?? currentGoal?.status ?? 'active',
+        ...(startsGoal ? { tokensUsed: 0 } : {}),
+      }
       const result = currentGoal
       if (mode === 'goal-completes-before-reply') {
         currentGoal = { ...currentGoal, status: 'complete', tokensUsed: 42 }
         notify('thread/goal/updated', { goal: currentGoal, turnId: 'goal-turn' })
       }
       sendResult(msg, { goal: result })
+      if (startsGoal) {
+        const turnId = `goal-turn-${++goalTurnCount}`
+        notify('turn/started', { turn: { id: turnId, status: 'inProgress' } })
+        if (goalTurnCount === 1) {
+          currentGoal = { ...currentGoal, status: 'complete', tokensUsed: 42 }
+          notify('thread/goal/updated', { goal: currentGoal, turnId })
+          notify('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } })
+        }
+      }
       break
     }
     case 'thread/goal/clear':
       currentGoal = null
+      if (mode === 'goal-lifecycle-clear-timeout') break
       sendResult(msg, { cleared: true })
+      if (mode === 'goal-lifecycle') notify('thread/goal/cleared', {})
       break
     case 'thread/compact/start':
       startCompaction(msg)

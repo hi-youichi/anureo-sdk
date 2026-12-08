@@ -1,6 +1,6 @@
 // Compose execution for one swarm session: runs, step admission, façade clients and tool dispatch.
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HarnessSdkError, sdkError, type Client, type SessionEventSink, type TurnResult } from '@anureo/sdk'
@@ -9,9 +9,10 @@ import { runDurable } from '@anureo/compose'
 import { toJSONSchema } from 'zod'
 import type { BeeManager } from '../bee-manager'
 import type { MemberBackend } from '../models'
+import { bindComposeBee } from './beer'
 import { ComposePool, poolKeyFor, type ComposeBeeLease } from './pool'
-import { parseComposeTool, COMPOSE_TOOLS, MEMBER_COMPOSE_TOOLS } from './tools'
-import type { ParsedSwarmComposeOptions, SwarmComposeRegistration } from './types'
+import { parseComposeTool, mainComposeTools, MEMBER_COMPOSE_TOOLS } from './tools'
+import { parseSwarmComposeRegistration, type ParsedSwarmComposeOptions, type SwarmComposeRegistration } from './types'
 
 export type ComposeRunStatus = 'running' | 'completed' | 'incomplete' | 'failed' | 'interrupted'
 type RunTrigger = { kind: 'host' } | { kind: 'main' } | { kind: 'member'; beeId: string }
@@ -62,7 +63,7 @@ export interface SwarmComposeDelegate {
   step(step: ComposeStep): Promise<TurnResult>
 }
 
-const turnEndedError = () => new HarnessSdkError('SWARM_WORKFLOW_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
+const turnEndedError = () => new HarnessSdkError('SWARM_COMPOSE_TURN_ENDED', 'The outer turn ended; queued Compose steps were cancelled')
 const RESULT_PREVIEW_BYTES = 16 * 1024
 const RESULT_JSON_BYTES = 64 * 1024
 
@@ -113,6 +114,7 @@ export class ComposeRunner {
   private waiters = 0
   private closed = false
   private turnId?: string
+  private scratch?: Promise<string>
 
   constructor(private readonly deps: {
     members: BeeManager
@@ -121,6 +123,8 @@ export class ComposeRunner {
     options: ParsedSwarmComposeOptions
     resolveBackend: (role: string) => MemberBackend
     defaultStepRole?: string
+    /** Bounds the wait for runs to settle after the turn stops; omitted waits indefinitely. */
+    settleTimeoutMs?: number
   }) {}
 
   get options() { return this.deps.options }
@@ -142,50 +146,83 @@ export class ComposeRunner {
     for (const waiter of this.slotWaiters.splice(0)) waiter.reject(turnEndedError())
   }
 
-  /** Cancel queued steps, await run settlement, then close idle pooled bees. */
-  async settleTurn(): Promise<void> {
-    if (!this.pool && this.runs.size === 0) return
+  /**
+   * Cancel queued steps, await run settlement, then close idle pooled bees. The wait for runs is
+   * bounded by settleTimeoutMs: a step stuck on a member that never confirms its stop must not hold
+   * the turn open. Returns true when runs were still unsettled at the deadline.
+   */
+  async settleTurn(): Promise<boolean> {
+    if (!this.pool && this.runs.size === 0) return false
     this.stopTurn()
-    await Promise.allSettled([...this.runs.values()].map(record => record.done))
+    const runs = Promise.allSettled([...this.runs.values()].map(record => record.done)).then(() => false)
+    const limit = this.deps.settleTimeoutMs
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = limit === undefined ? await runs : await Promise.race([
+      runs,
+      new Promise<true>(resolve => { timer = setTimeout(() => resolve(true), limit) }),
+    ]).finally(() => clearTimeout(timer))
     const pool = this.pool
     this.pool = undefined
     this.turnId = undefined
     await pool?.settle()
     const terminal = [...this.runs.values()].filter(record => record.status !== 'running')
     for (const record of terminal.slice(0, Math.max(0, terminal.length - 64))) this.runs.delete(record.runId)
+    return timedOut
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    await this.settleTurn()
+    const timedOut = await this.settleTurn()
+    // Leave the scratch journal in place while a stuck run may still write to it.
+    const scratch = this.scratch
+    if (scratch && !timedOut) await rm(await scratch, { recursive: true, force: true }).catch(() => {})
+  }
+
+  /** Journal root: the configured directory, else a private scratch directory removed on close. */
+  private journalRoot(): Promise<string> {
+    return this.options.journalDirectory !== undefined
+      ? Promise.resolve(this.options.journalDirectory)
+      : this.scratch ??= mkdtemp(join(tmpdir(), 'anureo-swarm-compose-'))
   }
 
   /** Start a run and return its runId; the run itself settles through record.done. */
-  async start(composeId: string, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
-    if (!this.turnId || this.turnEnded()) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
-    const registration = this.options.registrations.find(candidate => candidate.id === composeId)
-    if (!registration) throw new HarnessSdkError('SWARM_UNKNOWN_WORKFLOW')
+  async start(target: string | { path: string }, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
+    const turnId = this.turnId
+    const signal = this.ended.signal
+    if (!turnId || this.turnEnded()) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
+    let registration: SwarmComposeRegistration | undefined
+    if (typeof target === 'string') {
+      registration = this.options.registrations.find(candidate => candidate.id === target)
+    } else {
+      const loadFile = this.options.loadFile
+      if (trigger.kind !== 'main' || !loadFile) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
+      const loaded = await loadFile(target.path, signal)
+      if (signal.aborted || this.turnId !== turnId) throw turnEndedError()
+      registration = parseSwarmComposeRegistration(loaded)
+    }
+    if (!registration) throw new HarnessSdkError('SWARM_UNKNOWN_COMPOSE')
+    const composeId = registration.id
     let depth = 0
     let parentTaskId: string | undefined
     if (trigger.kind === 'member') {
       const current = this.deps.members.currentTaskOf(trigger.beeId)
-      if (!current) throw new HarnessSdkError('SWARM_WORKFLOW_MEMBER_IDLE', 'A bee may only start workflows while running one of its tasks')
+      if (!current) throw new HarnessSdkError('SWARM_COMPOSE_MEMBER_IDLE', 'A bee may only start Compose tasks while running one of its tasks')
       depth = current.depth + 1
       parentTaskId = current.taskId
     }
-    if (depth > this.options.limits.maxDepth) throw new HarnessSdkError('SWARM_WORKFLOW_DEPTH', `Workflow nesting exceeds maxDepth ${this.options.limits.maxDepth}`)
+    if (depth > this.options.limits.maxDepth) throw new HarnessSdkError('SWARM_COMPOSE_DEPTH', `Compose nesting exceeds maxDepth ${this.options.limits.maxDepth}`)
     if (resumeFrom !== undefined && this.options.journalDirectory === undefined) {
-      throw new HarnessSdkError('SWARM_WORKFLOW_RESUME_UNSUPPORTED', 'Runs without a journal directory cannot be resumed')
+      throw new HarnessSdkError('SWARM_COMPOSE_RESUME_UNSUPPORTED', 'Runs without a journal directory cannot be resumed')
     }
     const runId = resumeFrom ?? randomUUID()
     const existing = this.runs.get(runId)
     if (existing) {
-      if (existing.status === 'running') throw new HarnessSdkError('SWARM_WORKFLOW_RUN_ACTIVE')
-      if (existing.composeId !== composeId) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'resumeFrom belongs to a different workflow')
+      if (existing.status === 'running') throw new HarnessSdkError('SWARM_COMPOSE_RUN_ACTIVE')
+      if (existing.composeId !== composeId) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'resumeFrom belongs to a different Compose task')
     }
     const record: RunRecord = {
-      runId, composeId, itemId: randomUUID(), turnId: this.turnId, legacy, status: 'running', startedAt: new Date().toISOString(), depth,
+      runId, composeId, itemId: randomUUID(), turnId, legacy, status: 'running', startedAt: new Date().toISOString(), depth,
       ...(parentTaskId !== undefined ? { parentTaskId } : {}),
       trigger: trigger.kind, ...(trigger.kind === 'member' ? { triggeredBy: trigger.beeId } : {}),
       taskIds: new Set(), started: 0, waiting: 0, settled: 0, done: Promise.resolve(), events: Promise.resolve(),
@@ -199,17 +236,23 @@ export class ComposeRunner {
     try {
       await this.publishRun(record, 'started')
       if (this.turnEnded()) throw turnEndedError()
+      let resumeDirectory = this.options.journalDirectory
       // A resumed run inherits the source run's input from its manifest; the directive
-      // carries no args. Hosts that never configured a journal directory share the
-      // OS-temp default written at dispatch time.
+      // carries no args. start() has already required a journal directory for resumes.
       if (resumeFrom !== undefined) {
-        const storageRoot = this.options.journalDirectory ?? join(tmpdir(), 'anureo-swarm-workflows')
         try {
-          const manifest = JSON.parse(await readFile(join(storageRoot, resumeFrom, 'run.json'), 'utf8')) as { identity?: { input?: unknown } }
+          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(resumeFrom)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
+          const manifestText = await readFile(join(resumeDirectory!, resumeFrom, 'run.json'), 'utf8').catch(cause => {
+            const fallback = this.options.legacyJournalDirectory
+            if (!fallback || cause?.code !== 'ENOENT') throw cause
+            resumeDirectory = fallback
+            return readFile(join(fallback, resumeFrom, 'run.json'), 'utf8')
+          })
+          const manifest = JSON.parse(manifestText) as { identity?: { input?: unknown } }
           argsInput = manifest.identity?.input ?? null
         } catch {
           record.status = 'failed'
-          record.error = { code: 'SWARM_WORKFLOW_RESUME_NOT_FOUND', message: `cannot read the source run manifest for ${resumeFrom}` }
+          record.error = { code: 'SWARM_COMPOSE_RESUME_NOT_FOUND', message: `cannot read the source run manifest for ${resumeFrom}` }
           return
         }
       }
@@ -217,23 +260,26 @@ export class ComposeRunner {
         const parsed = registration.argsSchema.safeParse(argsInput ?? null)
         if (!parsed.success) {
           record.status = 'failed'
-          record.error = { code: 'SWARM_INVALID_WORKFLOW_ARGS', message: parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ').slice(0, 2000) || 'args rejected by the Compose schema' }
+          record.error = { code: 'SWARM_INVALID_COMPOSE_ARGS', message: parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ').slice(0, 2000) || 'args rejected by the Compose schema' }
           return
         }
         argsInput = parsed.data
       }
+      const client = this.client(record)
+      const cwd = this.deps.params.cwd
       const outcome = await runDurable({
         name: registration.id,
         revision: registration.revision,
         input: (argsInput ?? null) as JsonValue,
         ...(resumeFrom === undefined ? { runId: record.runId } : {}),
-        // The durable workflow contract requires a storage root; hosts that did not
-        // configure one get an OS-temp default so runs stay resumable within the host.
-        directory: this.options.journalDirectory ?? join(tmpdir(), 'anureo-swarm-workflows'),
-        ...(resumeFrom !== undefined && this.options.journalDirectory !== undefined ? { resumeFrom: { directory: this.options.journalDirectory, runId: resumeFrom } } : {}),
+        // The durable contract requires a storage root. Without a configured journal directory the
+        // run journals into a session-private scratch directory that close() removes.
+        directory: await this.journalRoot(),
+        ...(resumeFrom !== undefined && resumeDirectory !== undefined ? { resumeFrom: { directory: resumeDirectory, runId: resumeFrom } } : {}),
       }, async () => await registration.run(argsInput as never, {
-        client: this.client(record),
-        cwd: this.deps.params.cwd,
+        client,
+        cwd,
+        beer: bindComposeBee(client, cwd),
         runId: record.runId,
         signal: this.ended.signal,
       }) as never)
@@ -246,8 +292,8 @@ export class ComposeRunner {
       record.resultTruncated = json.length > RESULT_JSON_BYTES
       record.resultJson = record.resultTruncated ? JSON.stringify({ truncated: true, bytes: json.length }) : json
     } catch (cause) {
-      const error = sdkError(cause, 'SWARM_WORKFLOW_FAILED')
-      record.status = this.turnEnded() || error.code === 'SWARM_WORKFLOW_TURN_ENDED' ? 'interrupted' : 'failed'
+      const error = sdkError(cause, 'SWARM_COMPOSE_FAILED')
+      record.status = this.turnEnded() || error.code === 'SWARM_COMPOSE_TURN_ENDED' ? 'interrupted' : 'failed'
       record.error = { code: error.code, message: (error.message ?? '').slice(0, 2000) }
     } finally {
       this.deps.members.expireRunMessages(record.runId)
@@ -264,7 +310,7 @@ export class ComposeRunner {
     await record.done
     const payload = this.statusPayload(record, legacy)
     if (record.status === 'failed') {
-      return { status: 'failed', text: JSON.stringify(payload), items: [], error: { code: record.error?.code ?? 'SWARM_WORKFLOW_FAILED', message: record.error?.message ?? 'The Compose run failed', retryable: false, outcomeUnknown: false } }
+      return { status: 'failed', text: JSON.stringify(payload), items: [], error: { code: record.error?.code ?? 'SWARM_COMPOSE_FAILED', message: record.error?.message ?? 'The Compose run failed', retryable: false, outcomeUnknown: false } }
     }
     if (record.status === 'interrupted') return { status: 'interrupted', text: JSON.stringify(payload), items: [] }
     return { status: 'completed', text: JSON.stringify(payload), items: [] }
@@ -281,11 +327,12 @@ export class ComposeRunner {
   }
 
   private async callTool(trigger: Exclude<RunTrigger, { kind: 'host' }>, tool: string, input: unknown, signal?: AbortSignal) {
-    const { name, legacy, args } = parseComposeTool(tool, input, trigger.kind === 'main' ? COMPOSE_TOOLS : MEMBER_COMPOSE_TOOLS)
+    const { name, legacy, args } = parseComposeTool(tool, input, trigger.kind === 'main' ? mainComposeTools(!!this.options.loadFile) : MEMBER_COMPOSE_TOOLS)
     if (name === 'compose_list') return this.list(legacy)
     if (name === 'compose_run') {
-      const composeId = String(args.composeId)
-      const runId = await this.start(composeId, args.args ?? null, trigger, typeof args.resumeFrom === 'string' ? args.resumeFrom : undefined, legacy)
+      const target = typeof args.path === 'string' ? { path: args.path } : String(args.composeId)
+      const runId = await this.start(target, args.args ?? null, trigger, typeof args.resumeFrom === 'string' ? args.resumeFrom : undefined, legacy)
+      const { composeId } = this.runs.get(runId)!
       return { runId, ...(legacy ? { workflowId: composeId } : { composeId }), status: 'running' }
     }
     if (name === 'compose_send' && trigger.kind === 'member') {
@@ -314,7 +361,7 @@ export class ComposeRunner {
 
   private async status(runId: string, timeoutMs: number, legacy: boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const record = this.runs.get(runId)
-    if (!record) throw new HarnessSdkError('SWARM_UNKNOWN_WORKFLOW_RUN')
+    if (!record) throw new HarnessSdkError('SWARM_UNKNOWN_COMPOSE_RUN')
     if (record.status === 'running' && timeoutMs > 0) {
       if (this.waiters >= 16) throw new HarnessSdkError('SWARM_WAITER_LIMIT')
       this.waiters++
@@ -376,8 +423,8 @@ export class ComposeRunner {
   /** One admitted step: queue bounds, concurrency slot, pooled bee, then BeeManager delegation. */
   private async step(step: ComposeStep, record: RunRecord): Promise<TurnResult> {
     if (this.turnEnded()) throw turnEndedError()
-    if (record.waiting >= this.options.limits.maxQueueDepthPerRun) throw new HarnessSdkError('SWARM_WORKFLOW_QUEUE_FULL', `More than ${this.options.limits.maxQueueDepthPerRun} steps of this run are waiting for admission`)
-    if (record.started + record.waiting >= this.options.limits.maxStepsPerRun) throw new HarnessSdkError('SWARM_WORKFLOW_STEP_LIMIT', `This run already started or queued ${this.options.limits.maxStepsPerRun} steps`)
+    if (record.waiting >= this.options.limits.maxQueueDepthPerRun) throw new HarnessSdkError('SWARM_COMPOSE_QUEUE_FULL', `More than ${this.options.limits.maxQueueDepthPerRun} steps of this run are waiting for admission`)
+    if (record.started + record.waiting >= this.options.limits.maxStepsPerRun) throw new HarnessSdkError('SWARM_COMPOSE_STEP_LIMIT', `This run already started or queued ${this.options.limits.maxStepsPerRun} steps`)
     record.waiting++
     let admitted = false
     let lease: ComposeBeeLease | undefined
