@@ -6,6 +6,10 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.20] - 2026-12-08
+
+- Republish the 0.3.19 package set after npm registry tarball download failures.
+
 ## [0.3.19] - 2026-12-08
 
 - Allow Host projects to opt in to running Compose files under
