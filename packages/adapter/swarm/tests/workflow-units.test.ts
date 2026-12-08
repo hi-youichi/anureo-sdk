@@ -161,7 +161,7 @@ describe('ComposeRunner turn-end semantics', () => {
     await runner.close()
   })
 
-  test('settleTurn gives up on a step whose member never settles', async () => {
+  test('settleTurn gives up on a step whose member misses the cancellation deadline', async () => {
     const delegations: Array<{ settle: (result: TurnResult) => void }> = []
     const registration = {
       id: 'stuck', description: 'One step that never settles', revision: '1',
@@ -170,14 +170,18 @@ describe('ComposeRunner turn-end semantics', () => {
     const stuckOptions = parseSwarmComposeOptions({ registrations: [registration] })!
     const runner = new ComposeRunner({ members: fakeMembers(delegations), params: { cwd } as never, sink, options: stuckOptions, resolveBackend: () => backend, settleTimeoutMs: 200 })
     runner.beginTurn('turn')
-    await runner.start('stuck', null, { kind: 'host' })
-    for (let i = 0; i < 100 && delegations.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
-    expect(delegations).toHaveLength(1)
-    const started = Date.now()
-    expect(await runner.settleTurn()).toBe(true)
-    expect(Date.now() - started).toBeLessThan(2_000)
-    // Close is bounded too and keeps the scratch journal of the still-running step.
-    await runner.close()
+    try {
+      await runner.start('stuck', null, { kind: 'host' })
+      for (let i = 0; i < 100 && delegations.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
+      expect(delegations).toHaveLength(1)
+      const started = Date.now()
+      expect(await runner.settleTurn()).toBe(true)
+      expect(Date.now() - started).toBeLessThan(2_000)
+    } finally {
+      // Allow the fake backend to finish after the deadline so the journal releases its writer lock.
+      for (const delegation of delegations) delegation.settle({ status: 'interrupted', text: '', items: [] })
+      await runner.close()
+    }
   })
 
   test('member sends are scoped to runs the bee started', async () => {
