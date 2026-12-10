@@ -1,7 +1,7 @@
 import { HarnessCatalogService } from "./catalog";
 import { createOwnedSwarmClient } from "./swarm-client";
 import { swarmComposeOptions } from "./swarm-workflows";
-import { inspectSwarmDsl, loadSwarmDsl } from "./swarm-dsl";
+import { createSwarmWorkflowAuthoring, inspectSwarmDsl, loadSwarmDsl } from "./swarm-dsl";
 import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
 import { publicSubagents, registerSubagent, inlineSubagentHistory, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
 import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
@@ -925,7 +925,11 @@ export class HarnessHost {
         }catch{this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED");}
         if(this.options.enableWorkflowDsl&&!record.managed){
           const cwd=record.cwd;
-          compose={...compose,registrations:compose?.registrations??[],loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal)};
+          compose={
+            ...compose,registrations:compose?.registrations??[],
+            loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal),
+            workflowAuthoring:createSwarmWorkflowAuthoring(cwd),
+          };
         }
         client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
       } else client=backend;

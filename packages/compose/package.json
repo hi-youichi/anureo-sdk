@@ -1,6 +1,6 @@
 {
   "name": "@anureo/compose",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "description": "Compose agent calls in TypeScript with optional durable runs",
   "license": "Apache-2.0",
   "repository": {

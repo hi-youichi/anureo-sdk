@@ -9,6 +9,7 @@ import { runDurable } from '@anureo/compose'
 import type { RunSnapshot } from '@anureo/compose/dsl'
 import { toJSONSchema } from 'zod'
 import type { BeeManager } from '../bee-manager'
+import { OperationStore } from '../coordination/operations'
 import type { MemberBackend } from '../models'
 import { bindComposeBee } from './beer'
 import { ComposePool, poolKeyFor, type ComposeBeeLease } from './pool'
@@ -38,7 +39,7 @@ interface RunRecord {
   resultTruncated?: boolean
   journalRunId?: string
   error?: { code: string; message: string }
-  workflow?: { graph: SwarmWorkflowGraph; snapshot?: RunSnapshot; result?: JsonValue }
+  workflow?: { graph: SwarmWorkflowGraph; snapshot?: RunSnapshot; result?: JsonValue; source?: string }
   done: Promise<void>
   events: Promise<void>
 }
@@ -71,6 +72,7 @@ const RESULT_JSON_BYTES = 64 * 1024
 
 /** Host directives use /compose or its legacy /workflow alias. */
 type DslTarget = { file: string; revision: string }
+type AuthoredDslTarget = { workflow: SwarmDslWorkflow; source: string }
 
 export type ComposeDirective =
   | { kind: 'list' }
@@ -122,6 +124,7 @@ const boundPreview = (text: string): string =>
  */
 export class ComposeRunner {
   private readonly runs = new Map<string, RunRecord>()
+  private readonly workflowOperations = new OperationStore()
   private pool?: ComposePool
   private ended = new AbortController()
   private running = 0
@@ -147,6 +150,7 @@ export class ComposeRunner {
   turnEnded(): boolean { return this.closed || this.ended.signal.aborted }
 
   beginTurn(turnId: string) {
+    if (this.options.workflowAuthoring) this.workflowOperations.begin()
     this.turnId = turnId
     this.ended = new AbortController()
     this.pool ??= new ComposePool({
@@ -202,17 +206,22 @@ export class ComposeRunner {
   }
 
   /** Start a run and return its runId; the run itself settles through record.done. */
-  async start(target: string | { path: string } | DslTarget, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
+  async start(target: string | { path: string } | DslTarget | AuthoredDslTarget, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
     const turnId = this.turnId
     const signal = this.ended.signal
     if (!turnId || this.turnEnded()) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
     let registration: SwarmComposeRegistration | undefined
     let workflow: SwarmDslWorkflow | undefined
+    let source: string | undefined
     if (typeof target === 'string') {
       registration = this.options.registrations.find(candidate => candidate.id === target)
     } else if ('file' in target) {
       if (trigger.kind !== 'host' || !this.options.loadWorkflow) throw new HarnessSdkError('SWARM_DSL_UNAVAILABLE')
       workflow = await this.options.loadWorkflow(target.file, target.revision, signal)
+    } else if ('workflow' in target) {
+      if (trigger.kind !== 'main') throw new HarnessSdkError('SWARM_DSL_UNAVAILABLE')
+      workflow = target.workflow
+      source = target.source
     } else {
       const loadFile = this.options.loadFile
       if (trigger.kind !== 'main' || !loadFile) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
@@ -245,7 +254,7 @@ export class ComposeRunner {
       ...(parentTaskId !== undefined ? { parentTaskId } : {}),
       trigger: trigger.kind, ...(trigger.kind === 'member' ? { triggeredBy: trigger.beeId } : {}),
       taskIds: new Set(), started: 0, waiting: 0, settled: 0, done: Promise.resolve(), events: Promise.resolve(),
-      ...(workflow ? { workflow: { graph: workflow.graph } } : {}),
+      ...(workflow ? { workflow: { graph: workflow.graph, ...(source === undefined ? {} : { source }) } } : {}),
     }
     this.runs.set(runId, record)
     record.done = workflow ? this.executeWorkflow(record, workflow, args, signal) : this.execute(record, registration!, args, resumeFrom)
@@ -391,7 +400,10 @@ export class ComposeRunner {
   }
 
   private async callTool(trigger: Exclude<RunTrigger, { kind: 'host' }>, tool: string, input: unknown, signal?: AbortSignal) {
-    const { name, legacy, args } = parseComposeTool(tool, input, trigger.kind === 'main' ? mainComposeTools(!!this.options.loadFile) : MEMBER_COMPOSE_TOOLS)
+    const { name, legacy, args } = parseComposeTool(tool, input, trigger.kind === 'main' ? mainComposeTools(!!this.options.loadFile, !!this.options.workflowAuthoring) : MEMBER_COMPOSE_TOOLS)
+    if (name === 'compose_dsl_catalog' || name === 'compose_dsl_validate' || name === 'compose_dsl_run') {
+      return this.callWorkflowAuthoring(name, args)
+    }
     if (name === 'compose_list') return this.list(legacy)
     if (name === 'compose_run') {
       const target = typeof args.path === 'string' ? { path: args.path } : String(args.composeId)
@@ -407,6 +419,27 @@ export class ComposeRunner {
       return this.deps.members.composeSend(runId!, taskId, String(args.message), args.delivery as 'currentTurn' | 'nextAssignment')
     }
     return this.status(String(args.runId), Number(args.timeoutMs ?? 0), legacy, signal)
+  }
+
+  private callWorkflowAuthoring(name: 'compose_dsl_catalog' | 'compose_dsl_validate' | 'compose_dsl_run', args: Record<string, unknown>) {
+    const authoring = this.options.workflowAuthoring
+    if (!authoring) throw new HarnessSdkError('SWARM_DSL_UNAVAILABLE')
+    if (!this.turnId || this.turnEnded()) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
+    if (name === 'compose_dsl_catalog') return { catalog: authoring.catalog, operationScope: this.workflowOperations.scope() }
+    const source = String(args.source)
+    if (Buffer.byteLength(source) > 32 * 1024) throw new HarnessSdkError('SWARM_DSL_SOURCE_TOO_LARGE')
+    if (name === 'compose_dsl_validate') {
+      const compiled = authoring.compile(source)
+      return compiled.ok ? { ok: true, graph: compiled.workflow.graph, inputs: compiled.inputs } : compiled
+    }
+    const turnId = this.turnId
+    return this.workflowOperations.run(name, args.operationKey, { source, args: args.args }, async () => {
+      if (turnId !== this.turnId || this.turnEnded()) throw turnEndedError()
+      const compiled = authoring.compile(source)
+      if (!compiled.ok) return compiled
+      const runId = await this.start({ workflow: compiled.workflow, source }, args.args, { kind: 'main' })
+      return { ok: true, runId, composeId: compiled.workflow.graph.id, status: 'running' }
+    })
   }
 
   private list(legacy: boolean) {
@@ -454,6 +487,11 @@ export class ComposeRunner {
       taskIds: [...record.taskIds],
       ...(record.journalRunId !== undefined && record.journalRunId !== record.runId ? { journalRunId: record.journalRunId } : {}),
       ...(record.resultJson !== undefined ? { result: boundPreview(record.resultJson), ...(record.resultTruncated ? { resultTruncated: true } : {}) } : {}),
+      ...(record.workflow ? { workflow: {
+        ...(record.workflow.snapshot ? { snapshot: record.workflow.snapshot } : {}),
+        ...(record.workflow.result !== undefined ? { result: record.workflow.result } : {}),
+        ...(record.resultTruncated ? { resultTruncated: true } : {}),
+      } } : {}),
       ...(record.error !== undefined ? { error: record.error } : {}),
     }
   }
@@ -473,6 +511,7 @@ export class ComposeRunner {
         ...(record.error ? { errorCode: record.error.code } : {}),
         ...(record.workflow ? { workflow: {
           graph: record.workflow.graph,
+          ...(phase === 'completed' && record.workflow.source !== undefined ? { source: record.workflow.source } : {}),
           ...(record.workflow.snapshot ? { snapshot: {
             seq: record.workflow.snapshot.seq,
             status: record.workflow.snapshot.status,

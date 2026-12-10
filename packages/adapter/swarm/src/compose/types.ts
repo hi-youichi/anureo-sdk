@@ -1,7 +1,7 @@
 // Compose registration and option contracts for the swarm adapter.
 import { HarnessSdkError } from '@anureo/sdk'
 import type { Client } from '@anureo/sdk'
-import type { WorkflowPlan, WorkflowRun } from '@anureo/compose/dsl'
+import type { DslCatalog, WorkflowPlan, WorkflowRun } from '@anureo/compose/dsl'
 import type { z } from 'zod'
 import { isBeeId } from '../profiles'
 import type { BeerOptions } from './beer'
@@ -60,6 +60,13 @@ export interface SwarmDslWorkflow {
   run(args: unknown, clientForNode: (nodeId: string) => Client): WorkflowRun
 }
 
+export interface SwarmWorkflowAuthoring {
+  readonly catalog: DslCatalog
+  compile(source: string):
+    | { ok: true; workflow: SwarmDslWorkflow; inputs: WorkflowPlan['inputs'] }
+    | { ok: false; diagnostics: readonly { code: string; message: string; line: number; column: number }[] }
+}
+
 export interface SwarmComposeOptions extends SwarmComposeLimits {
   /** Registered Compose tasks available by ID. */
   registrations: readonly SwarmComposeRegistration[]
@@ -67,6 +74,8 @@ export interface SwarmComposeOptions extends SwarmComposeLimits {
   loadFile?(path: string, signal: AbortSignal): Promise<SwarmComposeRegistration>
   /** Resolve a revision-pinned declarative workflow requested by the host. */
   loadWorkflow?(file: string, revision: string, signal: AbortSignal): Promise<SwarmDslWorkflow>
+  /** Opt in to compiling and running DSL source supplied by the main agent. */
+  workflowAuthoring?: SwarmWorkflowAuthoring
   /** Journal directory for run manifests and step journals; omit to journal into a private scratch directory removed on session close (such runs cannot be resumed). */
   journalDirectory?: string
   /** Optional read-only fallback for resuming runs written to the former journal directory. */
@@ -79,6 +88,7 @@ export interface ParsedSwarmComposeOptions {
   readonly registrations: readonly SwarmComposeRegistration[]
   readonly loadFile?: SwarmComposeOptions['loadFile']
   readonly loadWorkflow?: SwarmComposeOptions['loadWorkflow']
+  readonly workflowAuthoring?: SwarmWorkflowAuthoring
   readonly limits: Required<SwarmComposeLimits>
   readonly journalDirectory?: string
   readonly legacyJournalDirectory?: string
@@ -110,6 +120,11 @@ export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined)
       (value.loadWorkflow !== undefined && typeof value.loadWorkflow !== 'function')) {
     throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a Compose registrations array and an optional file loader')
   }
+  const authoring = value.workflowAuthoring
+  if (authoring !== undefined && (!authoring || typeof authoring.compile !== 'function' ||
+      !Array.isArray(authoring.catalog?.types) || !Array.isArray(authoring.catalog?.actions))) {
+    throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a workflow catalog and compiler')
+  }
   const registrations = value.registrations.map(parseSwarmComposeRegistration)
   const ids = new Set(registrations.map(registration => registration.id))
   if (ids.size !== registrations.length) throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Duplicate Compose id')
@@ -133,6 +148,7 @@ export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined)
     registrations,
     loadFile: value.loadFile,
     loadWorkflow: value.loadWorkflow,
+    workflowAuthoring: authoring,
     limits,
     journalDirectory: value.journalDirectory,
     legacyJournalDirectory: value.legacyJournalDirectory,

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createScriptedAdapter } from '@anureo/conformance'
-import { validateJsonSchema } from '@anureo/protocol'
+import { validateJsonSchema, type McpServer } from '@anureo/protocol'
 import { createClient } from '@anureo/sdk'
 import { HarnessHost, type HostConnection } from '../src/host'
 import { HarnessStore } from '../src/sqlite-bun'
@@ -111,6 +111,127 @@ test('pins reviewed DSL files and persists live steps, the matching Bee, and the
       extensions: { swarm: { compose: { runItemId: card?.id, workflowNodeId: 'review' } } },
     })
     expect(events.some(event => event.type === 'item/delta' && event.payload.itemId === card?.id)).toBe(true)
+  } finally {
+    await host.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 15_000)
+
+test('the main agent authors and runs an inline workflow through its Swarm tools', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'anureo-host-authored-dsl-'))
+  const source = `workflow briefing(path: Path): Text {
+  step read = code readText(path: path)
+  step facts = agent respond(task: "Extract facts")
+  step gaps = agent respond(task: "Identify gaps")
+  step merge = code joinText
+  step summary = agent respond(task: "Combine the results")
+  read.text -> facts.context
+  read.text -> gaps.context
+  facts.text -> merge.left
+  gaps.text -> merge.right
+  merge.text -> summary.context
+  return summary.text
+}`
+  const userRequest = 'Design and run a workflow to extract facts and gaps from brief.md, then combine the results.'
+  let tools: Extract<McpServer, { type: 'http' }> | undefined
+  let mainInstructions = ''
+  let requests = 0
+  const agentInputs: string[] = []
+  async function mcp(server: Extract<McpServer, { type: 'http' }>, method: string, params: object = {}) {
+    const response = await fetch(server.url, {
+      method: 'POST', headers: { ...server.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++requests, method, params }),
+    })
+    const envelope = await response.json() as { result: { tools?: { name: string }[]; isError?: boolean; content?: { text: string }[] } }
+    if (!response.ok || !envelope.result || envelope.result.isError) throw new Error(JSON.stringify(envelope))
+    return envelope.result
+  }
+  const call = async (name: string, args: object = {}) => {
+    if (!tools) throw new Error('The main Swarm tools were not installed')
+    return JSON.parse((await mcp(tools, 'tools/call', { name, arguments: args })).content![0]!.text)
+  }
+  const store = new HarnessStore(':memory:')
+  const host = new HarnessHost({
+    store, projectRoot: () => cwd, can: () => true, enableWorkflowDsl: true,
+    runtimes: [{
+      id: 'fake', adapterId: 'scripted',
+      create: () => createClient({
+        identity: { adapterId: 'scripted', runtimeConfigId: 'fake' },
+        adapter: createScriptedAdapter({
+          async onOpen(params) {
+            const main = params.mcpServers?.find(server => server.name === 'anureo-swarm')
+            if (main?.type === 'http') {
+              tools = main
+              mainInstructions = params.instructions ?? ''
+            }
+            const member = params.mcpServers?.find(server => server.name === 'anureo-swarm-member')
+            if (member?.type === 'http') {
+              expect((await mcp(member, 'tools/list')).tools?.some(tool => tool.name === 'compose_dsl_run')).toBe(false)
+            }
+          },
+          async execute(request, sink) {
+            if (request.method !== 'input/submit') return
+            const turnId = randomUUID()
+            await sink.emit({ type: 'turn/started', payload: { turnId } })
+            const prompt = request.params.input.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+            let text: string
+            if (prompt === userRequest) {
+              expect(mainInstructions).toContain('compose_dsl_validate')
+              const catalog = await call('compose_dsl_catalog')
+              expect(catalog.catalog.actions.map((action: { id: string }) => action.id)).toContain('respond@1')
+              expect(await call('compose_dsl_validate', { source: source.replace('code readText', 'code unknown') })).toMatchObject({ ok: false, diagnostics: [{ line: 2 }] })
+              expect(await call('compose_dsl_validate', { source })).toMatchObject({ ok: true, graph: { id: 'briefing' }, inputs: [{ id: 'path', required: true }] })
+              expect(agentInputs).toHaveLength(0)
+              const launch = { source, args: { path: 'brief.md' }, operationKey: catalog.operationScope + ':briefing' }
+              const [first, retry] = await Promise.all([call('compose_dsl_run', launch), call('compose_dsl_run', launch)])
+              expect(first).toMatchObject({ ok: true, composeId: 'briefing' })
+              expect(retry.runId).toBe(first.runId)
+              await expect(call('compose_dsl_run', { ...launch, args: { path: 'another.md' } })).rejects.toThrow('SWARM_OPERATION_CONFLICT')
+              const status = await call('compose_status', { runId: first.runId, timeoutMs: 5000 })
+              expect(status).toMatchObject({ status: 'completed', workflow: { result: 'Facts and gaps combined.' } })
+              text = status.workflow.result
+            } else {
+              agentInputs.push(prompt)
+              const answer = prompt.includes('Extract facts') ? 'Extracted facts.' : prompt.includes('Identify gaps') ? 'Identified gaps.' : 'Facts and gaps combined.'
+              text = JSON.stringify({ text: answer })
+            }
+            await sink.emit({ type: 'item/completed', payload: { item: { id: 'answer', type: 'agentMessage', phase: 'final', text } } }, { turnId })
+            await sink.emit({ type: 'turn/completed', payload: { turnId, status: 'completed' } })
+            return { submissionId: request.params.submissionId, accepted: true, disposition: 'started', turnId }
+          },
+        }),
+      }),
+    }],
+  })
+  const finished = Promise.withResolvers<void>()
+  const connection: HostConnection = {
+    id: 'authored-dsl', principal: () => ({ userId: 'editor', mode: 'on' }),
+    send(message) {
+      if (message.method === 'hx.event' && (message.params as HostEvent).event.type === 'turn/completed') finished.resolve()
+    },
+  }
+  try {
+    await writeFile(path.join(cwd, 'brief.md'), 'Project brief')
+    await host.request(connection, 'hx.initialize', { protocolVersions: [1], clientInfo: { name: 'test', version: '1' } })
+    const { sessionId } = await host.request(connection, 'hx.session.create', {
+      projectId: 'project', runtimeConfigId: 'fake', executionMode: 'swarm', idempotencyKey: 'create',
+    })
+    await host.request(connection, 'hx.events.subscribe', { sessionId: sessionId!, afterSeq: 0 })
+    await host.request(connection, 'hx.turn.start', {
+      sessionId: sessionId!, idempotencyKey: 'run', expectedRevision: store.session(sessionId!).revision,
+      input: [{ type: 'text', text: userRequest }],
+    })
+    await finished.promise
+    expect(agentInputs).toHaveLength(3)
+    expect(agentInputs.filter(prompt => prompt.includes('Project brief'))).toHaveLength(2)
+    expect(agentInputs.find(prompt => prompt.includes('Combine the results'))).toContain('Extracted facts.')
+    expect(agentInputs.find(prompt => prompt.includes('Combine the results'))).toContain('Identified gaps.')
+    const { events } = await host.request(connection, 'hx.events.read', { sessionId: sessionId!, afterSeq: 0 })
+    const items = events.flatMap(({ event }) => event.type === 'item/completed' ? [event.payload.item] : [])
+    const cards = items.filter(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ extensions: { swarm: { compose: { workflow: { source, result: 'Facts and gaps combined.' } } } } })
+    expect(items).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: 'Facts and gaps combined.' }))
   } finally {
     await host.close()
     await rm(cwd, { recursive: true, force: true })

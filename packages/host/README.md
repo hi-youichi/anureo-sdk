@@ -58,6 +58,11 @@ Set `enableWorkflowDsl: true` to expose `.workflow` files under the Swarm sessio
 
 The built-in catalog provides `Path`, `Document`, `ReviewFindings`, `code readDocument`, and `agent reviewDocument`. Document reads stay inside the session workspace. Use the Compose run item and its `extensions.swarm.compose.workflow` for progress and the result preview. The turn's interrupt operation signals the workflow. Workflow state can be replayed from saved Host events, and the active graph lives in memory.
 
+The same option enables the main agent to compile and run inline DSL with the
+Compose MCP tools. The catalog includes `Text`, `code readText`, `code joinText`,
+and `agent respond` for ad hoc plans. Inline source is attached to the terminal
+Compose item so clients can display the plan that actually ran.
+
 ## Code structure
 
 - `src/host.ts`, `src/scoped-host.ts`: lifecycle, execution, and scoped APIs.

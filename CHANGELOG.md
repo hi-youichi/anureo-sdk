@@ -6,6 +6,12 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.23] - 2026-12-10
+
+- Let the main Swarm agent design, validate, and run inline Workflow DSL with Compose tools.
+- Add reusable text actions for reading, combining, and processing data through Bee steps.
+- Keep runs idempotent and publish authored source and node results in the conversation.
+
 ## [0.3.22] - 2026-12-10
 
 - Add a Compose workflow DSL with typed ports, graph compilation, and node-level run events.

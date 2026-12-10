@@ -7,6 +7,7 @@ const string = { type: 'string', minLength: 1, maxLength: 16000 } as const
 const slug = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,39}$' } as const
 const runId = { type: 'string', minLength: 1, maxLength: 128 } as const
 const timeout = { type: 'integer', minimum: 0, maximum: 30000, description: 'Optional bounded wait for a terminal status; 0 or omitted returns the current snapshot.' } as const
+const source = { type: 'string', minLength: 1, maxLength: 32768, description: 'The complete Workflow DSL program.' } as const
 
 /** Main-agent Compose tools, served beside the bee_* tools on anureo-swarm. */
 export const COMPOSE_TOOLS: Tool[] = [
@@ -38,9 +39,37 @@ export const COMPOSE_TOOLS: Tool[] = [
   },
 ]
 
-/** Advertise the file form only when the Host has provided a loader. */
-export function mainComposeTools(fileExecution: boolean): readonly Tool[] {
-  if (!fileExecution) return COMPOSE_TOOLS
+const DSL_TOOLS: Tool[] = [
+  {
+    name: 'compose_dsl_catalog',
+    description: 'List the available Workflow DSL actions, port types and the operationScope for starting a run in this turn.',
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'compose_dsl_validate',
+    description: 'Compile a workflow you designed and return its graph, inputs or source diagnostics.',
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: { type: 'object', properties: { source }, required: ['source'], additionalProperties: false },
+  },
+  {
+    name: 'compose_dsl_run',
+    description: 'Start an authorized workflow from inline DSL. Use compose_status with the returned runId and wait for a terminal result.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['source', 'args', 'operationKey'],
+      properties: {
+        source,
+        args: { type: 'object', description: 'Values for the workflow inputs, or {} for a workflow without inputs.' },
+        operationKey: { type: 'string', minLength: 1, maxLength: 256, description: '<operationScope>:<nonce>. Retry with the same key and arguments.' },
+      },
+    },
+  },
+]
+
+/** Advertise the capabilities provided by the host to the main agent. */
+export function mainComposeTools(fileExecution: boolean, workflowAuthoring = false): readonly Tool[] {
+  if (!fileExecution) return workflowAuthoring ? [...COMPOSE_TOOLS, ...DSL_TOOLS] : COMPOSE_TOOLS
   const run = COMPOSE_TOOLS[1]!
   return [COMPOSE_TOOLS[0]!, {
     ...run,
@@ -55,7 +84,7 @@ export function mainComposeTools(fileExecution: boolean): readonly Tool[] {
       },
       oneOf: [{ required: ['composeId'] }, { required: ['path'] }],
     },
-  }, COMPOSE_TOOLS[2]!]
+  }, COMPOSE_TOOLS[2]!, ...(workflowAuthoring ? DSL_TOOLS : [])]
 }
 
 /** Member Compose tools, served per bee on anureo-swarm-member. */

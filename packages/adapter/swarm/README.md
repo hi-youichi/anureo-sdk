@@ -223,6 +223,14 @@ result under `extensions.swarm.compose.workflow`. Bee items carry
 `extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
 turn and do not use the Compose journal.
 
+Set `workflowAuthoring` to let the main agent design a workflow in the current
+turn. It supplies the action catalog and compiler. The MCP tools
+`compose_dsl_catalog`, `compose_dsl_validate`, and `compose_dsl_run` let the
+agent discover actions, inspect its graph, and launch it. The catalog returns
+the current operation scope. Use that scope and a nonce as the run
+`operationKey`. A retry with the same key and arguments returns the same run.
+Poll `compose_status` for the outcome and structured result.
+
 Admission and lifecycle contracts:
 
 - Steps beyond `maxConcurrentSteps` (default 8) queue (up to `maxQueueDepthPerRun`, default 64) instead of failing; per-run delegations are capped by `maxStepsPerRun` (default 128). Workflow tasks do not consume the manual `maxTasksPerTurn`/`maxConcurrentTasks` budgets but do share the `maxBees` ceiling, waiting on bee release when full.
