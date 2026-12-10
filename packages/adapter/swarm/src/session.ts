@@ -102,7 +102,7 @@ export class SwarmSession implements BackendSession {
       if (directive) {
         const result = await this.runner!.runHostDirective(directive, text.startsWith('/workflow'))
         // The outer TurnResult text is derived from final items: publish the run payload as one.
-        if (result.text !== undefined) {
+        if (directive.kind !== 'dsl' && result.text !== undefined) {
           const item = { id: randomUUID(), type: 'agentMessage' as const, phase: 'final' as const, text: result.text }
           await this.sink.emit({ type: 'item/started', payload: { item: { ...item, text: '' } } }, { turnId: id })
           await this.sink.emit({ type: 'item/completed', payload: { item } }, { turnId: id })

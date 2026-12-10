@@ -52,6 +52,12 @@ the Host's per-scope authorization policy. Close the listener before the Host.
 integration surface. New applications should use `createHarnessHost` and the
 scoped dispatcher. Projection and UI presentation remain application-owned.
 
+## Swarm Workflow DSL
+
+Set `enableWorkflowDsl: true` to expose `.workflow` files under the Swarm session workspace's `.anureo/compose/`. Sessions advertise `hostCapabilities.workflowDsl`. Send `hx.compose.dsl.inspect` with `sessionId` to list files, then include `file` to inspect its inputs, graph, or diagnostics. Submit `/compose dsl` with a JSON object containing `file`, `revision`, and `args` through the normal turn API. The Host validates the revision again against the source it compiles for execution.
+
+The built-in catalog provides `Path`, `Document`, `ReviewFindings`, `code readDocument`, and `agent reviewDocument`. Document reads stay inside the session workspace. Use the Compose run item and its `extensions.swarm.compose.workflow` for progress and the result preview. The turn's interrupt operation signals the workflow. Workflow state can be replayed from saved Host events, and the active graph lives in memory.
+
 ## Code structure
 
 - `src/host.ts`, `src/scoped-host.ts`: lifecycle, execution, and scoped APIs.

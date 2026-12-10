@@ -215,6 +215,14 @@ when several resumes use the same source run. Bee items link to it with
 `extensions.swarm.compose.runItemId`. A journal-only replay still publishes a
 terminal run item.
 
+To bridge a declarative workflow, supply `loadWorkflow(file, revision, signal)`.
+The host directive `/compose dsl` accepts a JSON object with `file`, `revision`,
+and `args`. The loader verifies the requested revision and returns the graph
+and its runner. The Compose item carries that graph, node states and a bounded
+result under `extensions.swarm.compose.workflow`. Bee items carry
+`extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
+turn and do not use the Compose journal.
+
 Admission and lifecycle contracts:
 
 - Steps beyond `maxConcurrentSteps` (default 8) queue (up to `maxQueueDepthPerRun`, default 64) instead of failing; per-run delegations are capped by `maxStepsPerRun` (default 128). Workflow tasks do not consume the manual `maxTasksPerTurn`/`maxConcurrentTasks` budgets but do share the `maxBees` ceiling, waiting on bee release when full.

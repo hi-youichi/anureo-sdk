@@ -4,8 +4,9 @@ Anureo Compose combines agent calls in TypeScript, with optional checkpoints
 and replay of completed steps. Use
 `agent` for one prompt, `parallel` for independent callbacks, `pipeline` for
 per-item stages, and `runDurable` when you need a disk-backed run and agent replay.
-The package exposes one entry point, `@anureo/compose`. Its Node.js engine
-requirement is 22 or newer, and applications supply their TypeScript tooling.
+Import `@anureo/compose` for TypeScript composition and `@anureo/compose/dsl`
+for text workflows with typed ports and a serializable node graph. The package
+requires Node.js 22 or newer. Applications supply their TypeScript tooling.
 
 ## Usage
 
@@ -169,12 +170,69 @@ storage failures reject. Keep Clients usable until settlement and await any
 other background work inside the body. See the [persistence reference](../../docs/workflow/persistence.md)
 for cache keys, failure recovery, and file guarantees.
 
+## Workflow DSL
+
+Register host actions and their Zod types with `createDslHost`, compile the
+source with its `catalog`, and run the compiled graph. A connection forwards a
+named output to a named input after the producer succeeds. The compiler checks
+port type IDs, required inputs, duplicate bindings, and cycles before execution.
+
+```ts
+import { compileWorkflow, createDslHost, runWorkflow } from '@anureo/compose/dsl'
+import { z } from 'zod'
+
+const host = createDslHost({
+  types: [{ id: 'Text@1', schema: z.string() }],
+  actions: [{
+    id: 'uppercase@1', kind: 'code',
+    inputs: [{ id: 'text', type: 'Text@1', required: true }],
+    outputs: [{ id: 'text', type: 'Text@1' }],
+    invoke: ({ text }) => ({ text: String(text).toUpperCase() }),
+  }],
+})
+const compiled = compileWorkflow(`workflow shout(text: Text): Text {
+  step upper = code uppercase(text: text)
+  return upper.text
+}`, host.catalog)
+if (!compiled.ok) throw new Error(compiled.diagnostics[0]?.message)
+
+const run = runWorkflow(compiled.workflow, { text: 'hello' }, host, { maxConcurrency: 2 })
+console.log(await run.result) // { status: 'succeeded', value: 'HELLO' }
+```
+
+Use `compiled.workflow.plan` to render the graph and input form. The plan carries
+JSON Schema descriptions, ports, and UTF-16 source ranges. `runWorkflow` accepts
+the compiled handle and verifies its contracts against the current host before
+starting work. `snapshot()` and `subscribe()` expose run and node states, while
+`readNodeOutputs(id)` reads a successful node's port values. Unsubscribe when
+the observer is finished. The final result awaits every dispatched handler.
+
+Host authors implement `ActionBinding`. A `code` binding supplies `invoke` and
+can honor the context's `AbortSignal` for cooperative cancellation. An `agent`
+binding supplies a prompt function and Compose agent options, including its
+borrowed Client. Compose builds the structured response schema from the action's
+output ports. Keep the Client usable until the run settles and dispose it when
+the application is finished with it. `cancel()` stops new dispatches. Already
+dispatched agents await backend settlement and cleanup. Node runs are held in
+memory. An uncertain execution result remains distinguishable as `unknown`.
+
+Run `bun examples/workflow-dsl.ts` for the [two-node code-to-agent workflow](../../examples/review.workflow)
+with a scripted adapter, or `bun examples/workflow-dsl.ts --ui` for its
+interactive local preview. Both commands run without model credentials.
+
+The [single-file code review workflow](../../examples/code-review.workflow)
+fans out to six independent reviewers and combines their structured findings.
+Run `bun examples/code-review-workflow.ts --demo examples/review.workflow` to
+exercise the graph with a scripted adapter. Pass a file without `--demo` to use
+a configured Codex CLI. The example prints Markdown by default, accepts `--json`
+for the report data, and exposes the graph through `--plan`.
+
 ## Code structure
 
 - [Package entry](src/index.ts) exposes the four application primitives and links their public
   types directly to the modules that define them. [TypeScript configuration](tsconfig.json)
   checks `src`, including tests, with Bun and Node types. The [package manifest](package.json)
-  declares the root entry and the no-emit build and typecheck scripts.
+  declares the package entries and the no-emit build and typecheck scripts.
 - [Agent calls](src/agent.ts) choose between fresh execution and journal replay, and record
   the outcome of journaled calls. [Fresh execution](src/agent-execution.ts) owns the SDK
   session from creation through release. [Output schemas](src/output-schema.ts) prepare the
@@ -185,6 +243,10 @@ for cache keys, failure recovery, and file guarantees.
   and publishes the result or failure before releasing the run. [Workflow types](src/workflow-types.ts)
   define the application contract. [Run state](src/workflow-state.ts) gives nested agent calls
   access to the active run and tracks admission, pending work and sticky failures.
+- [DSL entry](src/dsl/index.ts) exposes the [compiler](src/dsl/compile.ts),
+  [host registry](src/dsl/host.ts), and [graph runner](src/dsl/run.ts).
+  The [parser](src/dsl/parser.ts) captures source ranges. The
+  [plan contract](src/dsl/plan.ts) supplies data for preview and execution.
 - [Persistence](src/persistence/) holds the [target writer](src/persistence/store.ts), the
   [source reader](src/persistence/replay.ts), and the [journal](src/persistence/journal.ts).
   [Checkpoint records](src/persistence/records.ts) define the shared file layout and schemas.

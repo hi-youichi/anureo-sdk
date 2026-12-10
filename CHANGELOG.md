@@ -6,6 +6,12 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.22] - 2026-12-10
+
+- Add a Compose workflow DSL with typed ports, graph compilation, and node-level run events.
+- Let Swarm Hosts preview workspace workflows and run the inspected revision inside a turn.
+  Publish the graph, node status, structured result, and each node’s Bee assignment in session events.
+
 ## v0.3.21
 
 - Fix Swarm tool updates without a parent item so command events remain valid JSON and session observation continues.

@@ -1,6 +1,6 @@
 {
   "name": "@anureo/host",
-  "version": "0.3.21",
+  "version": "0.3.22",
   "description": "Persistent agent sessions and WebSocket access for the Anureo SDK",
   "license": "Apache-2.0",
   "repository": {
@@ -37,10 +37,12 @@
   },
   "dependencies": {
     "@anureo/adapter-swarm": "workspace:*",
+    "@anureo/compose": "workspace:*",
     "@anureo/protocol": "workspace:*",
     "@anureo/sdk": "workspace:*",
     "ajv": "8.20.0",
-    "ws": "8.21.1"
+    "ws": "8.21.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@anureo/conformance": "workspace:*",

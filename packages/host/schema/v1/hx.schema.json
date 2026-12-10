@@ -1931,6 +1931,9 @@
         },
         "subagents": {
           "type": "boolean"
+        },
+        "workflowDsl": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2934,6 +2937,110 @@
       ],
       "additionalProperties": false
     },
+    "HxWorkflowGraph": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "enum": ["agent", "code"] },
+              "action": { "type": "string" }
+            },
+            "required": ["id", "kind", "action"],
+            "additionalProperties": false
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "output": { "type": "string" },
+              "input": { "type": "string" }
+            },
+            "required": ["from", "to", "output", "input"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["id", "nodes", "edges"],
+      "additionalProperties": false
+    },
+    "HxComposeDslInspectParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\\.workflow$" }
+      },
+      "required": ["sessionId"],
+      "additionalProperties": false
+    },
+    "HxComposeDslInspectResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "files" },
+            "files": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["kind", "files"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "workflow" },
+            "revision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "graph": { "$ref": "#/$defs/HxWorkflowGraph" },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "type": { "type": "string" },
+                  "required": { "type": "boolean" },
+                  "default": { "$ref": "urn:anureo:ahp:v1#/$defs/JsonValue" },
+                  "schema": { "$ref": "urn:anureo:ahp:v1#/$defs/JsonSchema" }
+                },
+                "required": ["id", "type", "required", "schema"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["kind", "revision", "graph", "inputs"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "diagnostics" },
+            "diagnostics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "code": { "type": "string" },
+                  "message": { "type": "string" },
+                  "line": { "type": "integer", "minimum": 1 },
+                  "column": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["code", "message", "line", "column"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["kind", "diagnostics"],
+          "additionalProperties": false
+        }
+      ]
+    },
     "HxCatalogGetParams": {
       "type": "object",
       "properties": {
@@ -3457,6 +3564,10 @@
     "hx.transcript.read": [
       "HxTranscriptReadParams",
       "HxTranscriptReadResult"
+    ],
+    "hx.compose.dsl.inspect": [
+      "HxComposeDslInspectParams",
+      "HxComposeDslInspectResult"
     ],
     "hx.catalog.get": [
       "HxCatalogGetParams",

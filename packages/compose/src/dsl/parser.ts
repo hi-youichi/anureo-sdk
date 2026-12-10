@@ -1,0 +1,161 @@
+import { isIdentifier, report, type SourceSpan } from './ast'
+import type { ActionKind, JsonValue } from './plan'
+
+type TokenKind = 'name' | 'string' | 'number' | 'symbol' | 'end'
+type Token = SourceSpan & { text: string; kind: TokenKind }
+type Name = SourceSpan & { text: string }
+type Endpoint = { node: Name; port: Name }
+type BindingValue = { name: Name } | { literal: JsonValue; span: SourceSpan }
+type Binding = { port: Name; value: BindingValue; span: SourceSpan }
+type Step = { id: Name; kind: ActionKind; action: Name; bindings: Binding[]; span: SourceSpan }
+type Edge = { from: Endpoint; to: Endpoint; span: SourceSpan }
+
+// Preserve UTF-16 offsets while skipping trivia. JSON quoting is checked when parsing a literal.
+const tokenPattern = /\s+|\/\/[^\r\n]*|(?<name>[A-Za-z_][A-Za-z_0-9]*)|(?<string>"(?:[^"\\\u0000-\u001f]|\\[^\r\n])*")|(?<number>-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?<symbol>->|[(){},.:=\[\]])/y
+
+function* tokenize(source: string): Generator<Token, Token> {
+  const pattern = new RegExp(tokenPattern)
+  let start = 0
+  while (start < source.length) {
+    pattern.lastIndex = start
+    const match = pattern.exec(source)
+    if (!match) report('DSL_INVALID_TOKEN', 'Unexpected character or unterminated string.', { start, end: start + 1 })
+    const end = pattern.lastIndex
+    const kind = Object.keys(match.groups!).find(key => match.groups![key] !== undefined) as TokenKind | undefined
+    if (kind) yield { kind, text: match[0], start, end }
+    start = end
+  }
+  return { kind: 'end', text: '', start, end: start }
+}
+
+const span = (first: SourceSpan, last: SourceSpan): SourceSpan => ({ start: first.start, end: last.end })
+const literalNames = new Set(['true', 'false', 'null'])
+
+export function parse(source: string) {
+  const tokens = tokenize(source)
+  let token = tokens.next().value
+  let lastEnd = 0
+  const at = (text: string) => token.text === text
+  const take = () => {
+    const previous = token
+    lastEnd = previous.end
+    if (previous.kind !== 'end') token = tokens.next().value
+    return previous
+  }
+  const expect = (text: string) => {
+    if (!at(text)) report('DSL_EXPECTED_TOKEN', `Expected '${text}'.`, token)
+    return take()
+  }
+  const name = (): Name => {
+    if (token.kind !== 'name' || !isIdentifier(token.text)) {
+      report('DSL_EXPECTED_NAME', 'Expected a name.', token)
+    }
+    return take()
+  }
+  const endpoint = (): Endpoint => {
+    const node = name()
+    expect('.')
+    return { node, port: name() }
+  }
+  function list<T>(end: string, parseItem: () => T): T[] {
+    if (at(end)) return []
+    const items = [parseItem()]
+    while (at(',')) {
+      take()
+      items.push(parseItem())
+    }
+    return items
+  }
+  const jsonString = (value: Token): string => {
+    if (value.kind !== 'string') report('DSL_EXPECTED_STRING', 'Expected a JSON string.', value)
+    try { return JSON.parse(value.text) as string }
+    catch { return report('DSL_INVALID_LITERAL', 'Invalid escape in JSON string.', value) }
+  }
+  function literal(depth = 0): JsonValue {
+    if (depth === 100) report('DSL_INVALID_LITERAL', 'JSON literal nesting exceeds 100 levels.', token)
+    const value = take()
+    if (value.kind === 'string') return jsonString(value)
+    if (value.kind === 'number') {
+      const number = Number(value.text)
+      if (!Number.isFinite(number)) report('DSL_INVALID_LITERAL', 'Expected a finite JSON number.', value)
+      return number
+    }
+    if (value.text === 'true') return true
+    if (value.text === 'false') return false
+    if (value.text === 'null') return null
+    if (value.text === '[') {
+      const items = list(']', () => literal(depth + 1))
+      expect(']')
+      return items
+    }
+    if (value.text === '{') {
+      const fields = new Set<string>()
+      const entries = list('}', () => {
+        const keyToken = take()
+        const key = jsonString(keyToken)
+        if (fields.has(key)) report('DSL_INVALID_LITERAL', 'Duplicate JSON object key.', keyToken)
+        fields.add(key)
+        expect(':')
+        return [key, literal(depth + 1)] as const
+      })
+      expect('}')
+      return Object.fromEntries(entries)
+    }
+    return report('DSL_INVALID_LITERAL', 'Expected a JSON value.', value)
+  }
+  const binding = (): Binding => {
+    const port = name()
+    expect(':')
+    const start = token.start
+    if (token.kind === 'name' && !literalNames.has(token.text)) {
+      const parameter = name()
+      return { port, value: { name: parameter }, span: span(port, parameter) }
+    }
+    const value = literal()
+    return { port, value: { literal: value, span: { start, end: lastEnd } }, span: { start: port.start, end: lastEnd } }
+  }
+
+  expect('workflow')
+  const id = name()
+  expect('(')
+  const inputs = list(')', () => {
+    const parameter = name()
+    expect(':')
+    return { name: parameter, type: name() }
+  })
+  expect(')')
+  expect(':')
+  const output = name()
+  expect('{')
+  const steps: Step[] = []
+  const edges: Edge[] = []
+  while (!at('return')) {
+    if (!at('step')) {
+      const from = endpoint()
+      expect('->')
+      const to = endpoint()
+      edges.push({ from, to, span: span(from.node, to.port) })
+      continue
+    }
+    const first = take()
+    const stepId = name()
+    expect('=')
+    const kind = token.text
+    if (kind !== 'code' && kind !== 'agent') report('DSL_EXPECTED_ACTION', "Expected 'code' or 'agent'.", token)
+    take()
+    const action = name()
+    let bindings: Binding[] = []
+    let end = action
+    if (at('(')) {
+      take()
+      bindings = list(')', binding)
+      end = expect(')')
+    }
+    steps.push({ id: stepId, action, kind, bindings, span: span(first, end) })
+  }
+  expect('return')
+  const result = endpoint()
+  expect('}')
+  if (token.kind !== 'end') report('DSL_EXPECTED_EOF', 'Expected the end of the workflow file.', token)
+  return { id, inputs, output, steps, edges, result }
+}

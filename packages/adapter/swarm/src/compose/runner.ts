@@ -6,13 +6,14 @@ import { join } from 'node:path'
 import { HarnessSdkError, sdkError, type Client, type SessionEventSink, type TurnResult } from '@anureo/sdk'
 import type { JsonSchema, JsonValue, SessionOpenParams, ToolCallItem } from '@anureo/protocol'
 import { runDurable } from '@anureo/compose'
+import type { RunSnapshot } from '@anureo/compose/dsl'
 import { toJSONSchema } from 'zod'
 import type { BeeManager } from '../bee-manager'
 import type { MemberBackend } from '../models'
 import { bindComposeBee } from './beer'
 import { ComposePool, poolKeyFor, type ComposeBeeLease } from './pool'
 import { parseComposeTool, mainComposeTools, MEMBER_COMPOSE_TOOLS } from './tools'
-import { parseSwarmComposeRegistration, type ParsedSwarmComposeOptions, type SwarmComposeRegistration } from './types'
+import { parseSwarmComposeRegistration, type ParsedSwarmComposeOptions, type SwarmComposeRegistration, type SwarmDslWorkflow, type SwarmWorkflowGraph } from './types'
 
 export type ComposeRunStatus = 'running' | 'completed' | 'incomplete' | 'failed' | 'interrupted'
 type RunTrigger = { kind: 'host' } | { kind: 'main' } | { kind: 'member'; beeId: string }
@@ -37,6 +38,7 @@ interface RunRecord {
   resultTruncated?: boolean
   journalRunId?: string
   error?: { code: string; message: string }
+  workflow?: { graph: SwarmWorkflowGraph; snapshot?: RunSnapshot; result?: JsonValue }
   done: Promise<void>
   events: Promise<void>
 }
@@ -68,14 +70,27 @@ const RESULT_PREVIEW_BYTES = 16 * 1024
 const RESULT_JSON_BYTES = 64 * 1024
 
 /** Host directives use /compose or its legacy /workflow alias. */
-export type ComposeDirective = { kind: 'list' } | { kind: 'run'; composeId: string; args?: unknown; resumeFrom?: string }
+type DslTarget = { file: string; revision: string }
+
+export type ComposeDirective =
+  | { kind: 'list' }
+  | { kind: 'run'; composeId: string; args?: unknown; resumeFrom?: string }
+  | ({ kind: 'dsl'; args: Record<string, unknown> } & DslTarget)
 
 export function parseComposeDirective(text: string): ComposeDirective | 'invalid' | undefined {
   if (!/^\/(?:compose|workflow)(?=\s|$)/.test(text)) return undefined
-  const match = /^\/(?:compose|workflow)[ \t]+(list|run|resume)(?:[ \t]+([\s\S]*))?$/.exec(text.trim())
+  const match = /^\/(?:compose|workflow)[ \t]+(list|run|resume|dsl)(?:[ \t]+([\s\S]*))?$/.exec(text.trim())
   if (!match) return 'invalid'
   const [, verb, raw = ''] = match
   if (verb === 'list') return raw.trim() ? 'invalid' : { kind: 'list' }
+  if (verb === 'dsl') {
+    let value: unknown
+    try { value = JSON.parse(raw) } catch { return 'invalid' }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'invalid'
+    const { file, revision, args } = value as Record<string, unknown>
+    if (typeof file !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || !args || typeof args !== 'object' || Array.isArray(args)) return 'invalid'
+    return { kind: 'dsl', file, revision, args: args as Record<string, unknown> }
+  }
   if (verb === 'run') {
     const target = /^(\S+)(?:\s+([\s\S]*))?$/.exec(raw.trim())
     if (!target) return 'invalid'
@@ -187,22 +202,26 @@ export class ComposeRunner {
   }
 
   /** Start a run and return its runId; the run itself settles through record.done. */
-  async start(target: string | { path: string }, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
+  async start(target: string | { path: string } | DslTarget, args: unknown, trigger: RunTrigger, resumeFrom?: string, legacy = false): Promise<string> {
     const turnId = this.turnId
     const signal = this.ended.signal
     if (!turnId || this.turnEnded()) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
     let registration: SwarmComposeRegistration | undefined
+    let workflow: SwarmDslWorkflow | undefined
     if (typeof target === 'string') {
       registration = this.options.registrations.find(candidate => candidate.id === target)
+    } else if ('file' in target) {
+      if (trigger.kind !== 'host' || !this.options.loadWorkflow) throw new HarnessSdkError('SWARM_DSL_UNAVAILABLE')
+      workflow = await this.options.loadWorkflow(target.file, target.revision, signal)
     } else {
       const loadFile = this.options.loadFile
       if (trigger.kind !== 'main' || !loadFile) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
       const loaded = await loadFile(target.path, signal)
-      if (signal.aborted || this.turnId !== turnId) throw turnEndedError()
       registration = parseSwarmComposeRegistration(loaded)
     }
-    if (!registration) throw new HarnessSdkError('SWARM_UNKNOWN_COMPOSE')
-    const composeId = registration.id
+    if (signal.aborted || this.turnId !== turnId) throw turnEndedError()
+    const composeId = workflow?.graph.id ?? registration?.id
+    if (!composeId) throw new HarnessSdkError('SWARM_UNKNOWN_COMPOSE')
     let depth = 0
     let parentTaskId: string | undefined
     if (trigger.kind === 'member') {
@@ -226,10 +245,53 @@ export class ComposeRunner {
       ...(parentTaskId !== undefined ? { parentTaskId } : {}),
       trigger: trigger.kind, ...(trigger.kind === 'member' ? { triggeredBy: trigger.beeId } : {}),
       taskIds: new Set(), started: 0, waiting: 0, settled: 0, done: Promise.resolve(), events: Promise.resolve(),
+      ...(workflow ? { workflow: { graph: workflow.graph } } : {}),
     }
     this.runs.set(runId, record)
-    record.done = this.execute(record, registration, args, resumeFrom)
+    record.done = workflow ? this.executeWorkflow(record, workflow, args, signal) : this.execute(record, registration!, args, resumeFrom)
     return runId
+  }
+
+  private async executeWorkflow(record: RunRecord, workflow: SwarmDslWorkflow, args: unknown, signal: AbortSignal): Promise<void> {
+    try {
+      await this.publishRun(record, 'started')
+      signal.throwIfAborted()
+      const run = workflow.run(args, nodeId => this.client(record, nodeId))
+      const stop = () => run.cancel()
+      const unsubscribe = run.subscribe(() => {
+        record.workflow!.snapshot = run.snapshot()
+        void this.publishRun(record, 'progress').catch(cause => this.deps.sink.fail(cause).catch(() => {}))
+      })
+      signal.addEventListener('abort', stop, { once: true })
+      if (signal.aborted) stop()
+      try {
+        const result = await run.result
+        record.workflow!.snapshot = run.snapshot()
+        if (result.status === 'unknown') {
+          record.status = 'failed'
+          record.error = { code: 'DSL_OUTCOME_UNKNOWN', message: 'A workflow step outcome could not be confirmed' }
+        } else if (signal.aborted || result.status === 'cancelled') {
+          record.status = 'interrupted'
+        } else if (result.status === 'failed') {
+          record.status = 'failed'
+          record.error = { code: 'DSL_STEP_FAILED', message: 'A workflow step failed' }
+        } else if (result.status === 'succeeded') {
+          record.status = 'completed'
+          record.resultTruncated = Buffer.byteLength(JSON.stringify(result.value)) > RESULT_PREVIEW_BYTES
+          if (!record.resultTruncated) record.workflow!.result = result.value
+        }
+      } finally {
+        unsubscribe()
+        signal.removeEventListener('abort', stop)
+      }
+    } catch (cause) {
+      const error = sdkError(cause, 'DSL_RUN_FAILED')
+      record.status = signal.aborted ? 'interrupted' : 'failed'
+      if (record.status === 'failed') record.error = { code: error.code, message: (error.message ?? '').slice(0, 2000) }
+    } finally {
+      try { await this.publishRun(record, 'completed') }
+      catch (cause) { void this.deps.sink.fail(cause).catch(() => {}) }
+    }
   }
 
   private async execute(record: RunRecord, registration: SwarmComposeRegistration, argsInput: unknown, resumeFrom?: string): Promise<void> {
@@ -305,12 +367,14 @@ export class ComposeRunner {
   /** Execute a host directive inside the current outer turn and derive its TurnResult. */
   async runHostDirective(directive: ComposeDirective, legacy = false): Promise<TurnResult> {
     if (directive.kind === 'list') return { status: 'completed', text: JSON.stringify(this.list(legacy)), items: [] }
-    const runId = await this.start(directive.composeId, directive.args ?? null, { kind: 'host' }, directive.resumeFrom, legacy)
+    const runId = directive.kind === 'dsl'
+      ? await this.start(directive, directive.args, { kind: 'host' })
+      : await this.start(directive.composeId, directive.args ?? null, { kind: 'host' }, directive.resumeFrom, legacy)
     const record = this.runs.get(runId)!
     await record.done
     const payload = this.statusPayload(record, legacy)
     if (record.status === 'failed') {
-      return { status: 'failed', text: JSON.stringify(payload), items: [], error: { code: record.error?.code ?? 'SWARM_COMPOSE_FAILED', message: record.error?.message ?? 'The Compose run failed', retryable: false, outcomeUnknown: false } }
+      return { status: 'failed', text: JSON.stringify(payload), items: [], error: { code: record.error?.code ?? 'SWARM_COMPOSE_FAILED', message: record.error?.message ?? 'The Compose run failed', retryable: false, outcomeUnknown: record.workflow?.snapshot?.status === 'unknown' } }
     }
     if (record.status === 'interrupted') return { status: 'interrupted', text: JSON.stringify(payload), items: [] }
     return { status: 'completed', text: JSON.stringify(payload), items: [] }
@@ -407,6 +471,18 @@ export class ComposeRunner {
         steps: { started: record.started, settled: record.settled, queued: record.waiting },
         ...(record.journalRunId ? { journalRunId: record.journalRunId } : {}),
         ...(record.error ? { errorCode: record.error.code } : {}),
+        ...(record.workflow ? { workflow: {
+          graph: record.workflow.graph,
+          ...(record.workflow.snapshot ? { snapshot: {
+            seq: record.workflow.snapshot.seq,
+            status: record.workflow.snapshot.status,
+            nodes: Object.fromEntries(Object.entries(record.workflow.snapshot.nodes).map(([nodeId, state]) => [
+              nodeId, { status: state.status, ...(state.code ? { code: state.code } : {}) },
+            ])),
+          } } : {}),
+          ...(record.workflow.result !== undefined ? { result: record.workflow.result } : {}),
+          ...(record.resultTruncated ? { resultTruncated: true } : {}),
+        } } : {}),
       } } },
     }
     const emit = async () => {
@@ -421,7 +497,7 @@ export class ComposeRunner {
   }
 
   /** One admitted step: queue bounds, concurrency slot, pooled bee, then BeeManager delegation. */
-  private async step(step: ComposeStep, record: RunRecord): Promise<TurnResult> {
+  private async step(step: ComposeStep, record: RunRecord, workflowNodeId?: string): Promise<TurnResult> {
     if (this.turnEnded()) throw turnEndedError()
     if (record.waiting >= this.options.limits.maxQueueDepthPerRun) throw new HarnessSdkError('SWARM_COMPOSE_QUEUE_FULL', `More than ${this.options.limits.maxQueueDepthPerRun} steps of this run are waiting for admission`)
     if (record.started + record.waiting >= this.options.limits.maxStepsPerRun) throw new HarnessSdkError('SWARM_COMPOSE_STEP_LIMIT', `This run already started or queued ${this.options.limits.maxStepsPerRun} steps`)
@@ -451,7 +527,7 @@ export class ComposeRunner {
         ...(step.constraints !== undefined ? { constraints: step.constraints } : {}),
         ...(step.expectedOutput !== undefined ? { expectedOutput: step.expectedOutput } : {}),
         ...(step.outputSchema !== undefined ? { outputSchema: step.outputSchema } : {}),
-      }, { runId: record.runId, runItemId: record.itemId, composeId: record.composeId, legacy: record.legacy, ...(record.parentTaskId !== undefined ? { parentTaskId: record.parentTaskId } : {}), depth: record.depth })
+      }, { runId: record.runId, runItemId: record.itemId, composeId: record.composeId, legacy: record.legacy, ...(record.parentTaskId !== undefined ? { parentTaskId: record.parentTaskId } : {}), ...(workflowNodeId !== undefined ? { workflowNodeId } : {}), depth: record.depth })
       record.taskIds.add(handle.taskId)
       const outcome = await handle.outcome
       record.settled++
@@ -478,13 +554,13 @@ export class ComposeRunner {
   }
 
   /** Façade Client bound to one run; agent()/beer() with it execute as bees. */
-  client(record: RunRecord): Client {
+  client(record: RunRecord, workflowNodeId?: string): Client {
     const runner = this
     const delegate: SwarmComposeDelegate = {
       run: { runId: record.runId, depth: record.depth },
       get outputSchemaAdvertised() { return runner.options.outputSchema },
       turnEnded: () => runner.turnEnded(),
-      step: step => runner.step(step, record),
+      step: step => runner.step(step, record, workflowNodeId),
     }
     const client = {
       // Journal keys include this identity, so old checkpoints must still hash to it.
@@ -494,7 +570,7 @@ export class ComposeRunner {
       openSession: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       dispose: async () => {},
       sessions: {
-        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open),
+        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open, workflowNodeId),
         resume: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
         fork: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       },
@@ -503,7 +579,7 @@ export class ComposeRunner {
     return client as unknown as Client
   }
 
-  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }): object {
+  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }, workflowNodeId?: string): object {
     if (open.permissionMode !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'permissionMode is owned by the swarm session')
     if (open.config !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'config is owned by the swarm session')
     if (open.cwd !== undefined && open.cwd !== this.deps.params.cwd) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'cwd is fixed to the swarm session working directory')
@@ -512,7 +588,7 @@ export class ComposeRunner {
       capabilities,
       submit: async (options: { input: string | unknown[]; outputSchema?: JsonSchema }) => {
         if (typeof options.input !== 'string') throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'Compose sessions accept a plain text prompt')
-        const result = await this.step({ prompt: options.input, model: open.model, instructions: open.instructions, ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}) }, record)
+        const result = await this.step({ prompt: options.input, model: open.model, instructions: open.instructions, ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}) }, record, workflowNodeId)
         return { result: async () => result }
       },
       close: async () => {},

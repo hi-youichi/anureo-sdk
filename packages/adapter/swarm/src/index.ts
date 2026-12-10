@@ -25,6 +25,7 @@ export { parseModelGuidance, parseModelCatalog, type ModelGuidance, type SwarmMo
 export type { SwarmResultOptions, ResultDescriptor } from './results'
 export type { SwarmMailboxOptions, CompletionNotice } from './coordination/mailbox'
 export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext } from './compose/types'
+export type { SwarmDslWorkflow, SwarmWorkflowGraph } from './compose/types'
 export { parseSwarmComposeOptions, parseSwarmComposeRegistration } from './compose/types'
 export type {
   SwarmComposeRegistration as SwarmWorkflowRegistration, SwarmComposeOptions as SwarmWorkflowOptions,
