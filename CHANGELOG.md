@@ -6,6 +6,12 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.24] - 2026-12-10
+
+- Let opted-in Swarm deployments save completed temporary Bees as project-scoped fixed Bees, then resume their sessions on follow-up assignments.
+- Support Bee promotion in the CLI and Host, including Bee sessions used by Compose workflows.
+- Preserve explicit request timeout overrides and close owned Codex sessions without waiting for an unnecessary native unsubscribe.
+
 ## [0.3.23] - 2026-12-10
 
 - Let the main Swarm agent design, validate, and run inline Workflow DSL with Compose tools.
