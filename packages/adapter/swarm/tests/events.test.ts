@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { AhpEvent, AhpEventPayload, Item } from '@anureo/protocol'
+import { assertEvent, type AhpEvent, type AhpEventPayload, type Item } from '@anureo/protocol'
 import type { EventScope, SessionEventSink } from '@anureo/sdk'
 import { relayMainItems, relayMemberItems } from '../src/events'
 
@@ -32,6 +32,19 @@ test('main relay maps tool patches and keeps external MCP calls with management 
   })
   expect(completed).toMatchObject({ type: 'item/completed', payload: { item: { id, status: 'completed', output: { progress: 2 } } } })
   expect(events.every(entry => entry.scope?.turnId === 'outer-turn')).toBe(true)
+})
+
+test('main tool patches without a visible parent remain valid JSON events', async () => {
+  const { events, sink } = capture()
+  const relay = relayMainItems(sink, 'outer-turn', 'anureo-swarm')
+  const tool = { id: 'command', type: 'toolCall', kind: 'command', title: 'Check status', status: 'running' } as const
+  await relay(event({ type: 'item/started', payload: { item: tool } }))
+  await relay(event({ type: 'item/delta', payload: { itemId: tool.id, kind: 'patch', value: { ...tool, output: 'Done' } } }))
+
+  const patch = events[1]!.event
+  assertEvent(event(patch))
+  if (patch.type !== 'item/delta') throw new Error('Expected a tool patch')
+  expect(patch.payload.value).not.toHaveProperty('parentItemId')
 })
 
 test('member relay maps all item identities, nested parents, patches and output deltas', async () => {

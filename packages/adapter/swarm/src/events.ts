@@ -6,11 +6,10 @@ import type { SessionEventSink } from '@anureo/sdk'
 export function relayMainItems(sink: SessionEventSink, turnId: string, managementServer: string) {
   const items = new Map<string, { id: string; type: 'agentMessage' | 'toolCall' }>()
   const scope = { turnId }
-  const mapTool = (source: ToolCallItem, id: string): ToolCallItem => ({
-    ...source,
-    id,
-    parentItemId: source.parentItemId ? items.get(source.parentItemId)?.id : undefined,
-  })
+  const mapTool = ({ parentItemId: nativeParent, ...source }: ToolCallItem, id: string): ToolCallItem => {
+    const parentItemId = nativeParent ? items.get(nativeParent)?.id : undefined
+    return { ...source, id, ...(parentItemId ? { parentItemId } : {}) }
+  }
 
   return async (event: AhpEvent) => {
     if (event.type === 'item/started' || event.type === 'item/completed') {
