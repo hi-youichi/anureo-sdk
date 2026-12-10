@@ -923,11 +923,11 @@ export class HarnessHost {
           const allowFiles=await this.options.allowComposeFiles?.({projectId:record.projectId,ownerId:record.ownerId,cwd:record.cwd});
           compose=await swarmComposeOptions(record.cwd,{allowFiles,onDiscoveryError:()=>this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED")});
         }catch{this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED");}
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
         if(this.options.enableWorkflowDsl&&!record.managed){
           const cwd=record.cwd;
           compose={...compose,registrations:compose?.registrations??[],loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal)};
         }
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;
