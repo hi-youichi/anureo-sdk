@@ -1,10 +1,11 @@
 import { HarnessCatalogService } from "./catalog";
 import { createOwnedSwarmClient } from "./swarm-client";
 import { swarmComposeOptions } from "./swarm-workflows";
+import { inspectSwarmDsl, loadSwarmDsl } from "./swarm-dsl";
 import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
 import { publicSubagents, registerSubagent, inlineSubagentHistory, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
 import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { realpathSync } from "node:fs";
 import path from "node:path";
@@ -63,6 +64,10 @@ export interface HostOptions {
   projectRoot:(id:string)=>string|undefined|Promise<string|undefined>;
   /** Opt in a trusted workspace to executing Compose files with the Host process permissions. */
   allowComposeFiles?:(context:{projectId:string;ownerId:string;cwd:string})=>boolean|Promise<boolean>;
+  /** Allow Swarm sessions to run revision-pinned declarative workspace workflows. */
+  enableWorkflowDsl?:boolean;
+  /** Private state root for completed temporary Bees, scoped by project and owner. */
+  beePromotionDirectory?: string;
   can:(principal:Principal,projectId:string,minimum:Role)=>boolean|Promise<boolean>;
   applicationAuthorization?:boolean;
   maxNotificationEvents?:number;maxNotificationBytes?:number;
@@ -176,7 +181,7 @@ export class HarnessHost {
       if(preset)value.capabilities={...value.capabilities,config:{options:[structuredClone(preset),...options]}};
     }
     const subagents=publicSubagents(this.store.session(id),runtimeConfigId=>!!this.runtimes.find(runtime=>runtime.id===runtimeConfigId&&runtime.available!==false)?.readSubagentHistory);
-    return {...value,executionMode:value.executionMode??"normal",subagents,bindingGeneration:value.bindingGeneration??1,hostCapabilities:{queue:true,worktree:!!this.options.workspaces,harnessSwitch:true,managed:true,subagents:true}};
+    return {...value,executionMode:value.executionMode??"normal",subagents,bindingGeneration:value.bindingGeneration??1,hostCapabilities:{queue:true,worktree:!!this.options.workspaces,harnessSwitch:true,managed:true,subagents:true,...(this.options.enableWorkflowDsl&&value.executionMode==="swarm"&&!value.managed&&!value.archived ? {workflowDsl:true} : {})}};
   }
   catalogSnapshot():HxResultMap["hx.harness.list"]["harnesses"] {
     return this.runtimes.map(r=>({runtimeConfigId:r.id,adapterId:r.adapterId,providerId:r.providerId??(r.adapterId==="claude"?"claude-code":r.adapterId),name:r.name??r.id,authStatus:r.authStatus??"unknown",available:r.available!==false,...(r.reason?{reason:r.reason}:{}),...(r.version?{version:r.version}:{}),capabilities:structuredClone(r.capabilities??{})}));
@@ -465,10 +470,16 @@ export class HarnessHost {
       if(!descriptor||descriptor.available===false)throw new HostError("HARNESS_UNAVAILABLE");
       return this.modelCatalog(descriptor.id);
     }
-    const minimum=method==="hx.interaction.private.get"||method==="hx.session.reconcile"?"maintainer":"viewer";
+    const minimum=method==="hx.interaction.private.get"||method==="hx.session.reconcile"||method==="hx.compose.dsl.inspect"?"maintainer":"viewer";
     const record=await this.authorizedSession(connection,p,minimum);
     switch(method) {
       case "hx.session.get":return this.publicSession(record.id);
+      case "hx.compose.dsl.inspect":{
+        if(!this.options.enableWorkflowDsl||record.executionMode!=="swarm"||record.managed||record.archived)throw new HostError("SWARM_DSL_UNAVAILABLE");
+        const result=await inspectSwarmDsl(record.cwd,optionalStr(p,"file"));
+        await this.authorizedSession(connection,p,"maintainer");
+        return result;
+      }
       case "hx.subagents.list":{
         await this.discoverSubagents(record);
         await this.authorizedSession(connection,p,'viewer');
@@ -914,7 +925,13 @@ export class HarnessHost {
           const allowFiles=await this.options.allowComposeFiles?.({projectId:record.projectId,ownerId:record.ownerId,cwd:record.cwd});
           compose=await swarmComposeOptions(record.cwd,{allowFiles,onDiscoveryError:()=>this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED")});
         }catch{this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED");}
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
+        if(this.options.enableWorkflowDsl&&!record.managed){
+          const cwd=record.cwd;
+          compose={...compose,registrations:compose?.registrations??[],loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal)};
+        }
+        const promotionRoot=this.options.beePromotionDirectory;
+        const beePromotion=promotionRoot?{directory:path.join(promotionRoot,createHash("sha256").update(JSON.stringify([record.projectId,record.ownerId])).digest("hex"))}:undefined;
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion);
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;

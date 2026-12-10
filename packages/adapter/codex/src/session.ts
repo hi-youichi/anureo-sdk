@@ -136,7 +136,9 @@ export class CodexBackendSession implements BackendSession {
         break
       }
       case 'session/close': {
-        await this.client.request('thread/unsubscribe', { threadId: this.threadId })
+        // The SDK disposes the dedicated process after settling interactions. Only an externally
+        // owned process needs an unsubscribe request because disposing our connection leaves it running.
+        if (!this.client.process.owned) await this.client.request('thread/unsubscribe', { threadId: this.threadId }, null)
         // Only terminal evidence can confirm execution stopped.
         this.closing = true
         result = { closed: true, observationClosed: true, executionStopped: 'unconfirmed' }

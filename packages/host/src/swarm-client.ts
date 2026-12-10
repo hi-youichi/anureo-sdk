@@ -1,9 +1,9 @@
 import { createClient, HarnessSdkError, sdkError, type Client, type HarnessAdapter, type Session, type SessionEventSink } from '@anureo/sdk'
-import { createSwarmAdapter, type SwarmModelCatalog, type SwarmComposeOptions } from '@anureo/adapter-swarm'
+import { createSwarmAdapter, type SwarmModelCatalog, type SwarmComposeOptions, type SwarmBeePromotionOptions } from '@anureo/adapter-swarm'
 import { attachInteractionCapture, clientInteractionCapture, type InteractionCapture } from './interaction-capture'
 
 /** A Host session owns the composed client and every isolated backend client. */
-export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, compose?: SwarmComposeOptions, createBackend?: () => Client | Promise<Client>): Promise<Client> {
+export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, compose?: SwarmComposeOptions, createBackend?: () => Client | Promise<Client>, beePromotion?: SwarmBeePromotionOptions): Promise<Client> {
   let swarm: HarnessAdapter | undefined
   let closing: Promise<void> | undefined
   let sink: SessionEventSink | undefined
@@ -29,6 +29,9 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
     if (!memberCapture) return session
     const events = session.events({ signal: observation.signal })
     const forwarded = new Set<string>()
+    const close = session.close.bind(session)
+    let closingSession: ReturnType<Session['close']> | undefined
+    session.close = (...args) => closingSession ??= close(...args)
     const reading = (async () => {
       for await (const event of events) {
         if (!sink) continue
@@ -45,12 +48,15 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
         }
       }
     })().catch(cause => {
-      if (sdkError(cause).code === 'OBSERVATION_CLOSED') return
+      const code = sdkError(cause).code
+      if (code === 'OBSERVATION_CLOSED' || (closingSession && code === 'STREAM_CLOSED')) return
       // Failure may dispose the adapter, which drains this reader; never await that cycle here.
       if (!closing && !observation.signal.aborted) void sink?.fail(cause).catch(() => {})
     }).finally(async () => {
       for (const id of forwarded) routes.delete(JSON.stringify([session.id, id]))
       if (owner !== backend) {
+        // Closing the observation can precede the native close receipt.
+        await closingSession?.catch(() => {})
         try { await owner.dispose(); owned.delete(owner) }
         catch (cause) { if (!closing) void sink?.fail(cause).catch(() => {}) }
       }
@@ -60,13 +66,13 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
     return session
   }
   // Observe public session streams while leaving SDK execution and interaction settlement intact.
-  const sessions: Client['sessions'] = { ...backend.sessions, create: async (...args) => {
+  const openObserved = async (open: (owner: Client) => Promise<Session>) => {
     // Native interaction IDs are unique only within one adapter/client instance.
     const owner = !capture || !mainAllocated ? backend : await createBackend!()
     mainAllocated = true
     if (closing) { await owner.dispose(); throw new HarnessSdkError('SESSION_CLOSED') }
     owned.add(owner)
-    try { return observe(await owner.sessions.create(...args), owner) }
+    try { return observe(await open(owner), owner) }
     catch (cause) {
       if (owner !== backend) {
         try { await owner.dispose(); owned.delete(owner) }
@@ -74,8 +80,16 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
       }
       throw cause
     }
-  } }
-  const borrowed = new Proxy(backend, { get: (target, key, receiver) => key === 'sessions' ? sessions : Reflect.get(target, key, receiver) })
+  }
+  const sessions: Client['sessions'] = {
+    ...backend.sessions, create: (...args) => openObserved(owner => owner.sessions.create(...args)),
+  }
+  const openSession: Client['openSession'] = (...args) => openObserved(owner => owner.openSession(...args))
+  const borrowed = new Proxy(backend, { get: (target, key, receiver) => {
+    if (key === 'sessions') return sessions
+    if (key === 'openSession') return openSession
+    return Reflect.get(target, key, receiver)
+  } })
   const dispose = () => closing ??= (async () => {
     const errors: unknown[] = []
     try { await swarm?.dispose() } catch (cause) { errors.push(cause) }
@@ -86,7 +100,7 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
   })()
   try {
     if (capture && !createBackend) throw new Error('Captured Swarm sessions require an isolated backend factory')
-    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, compose })
+    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, compose, beePromotion })
     const client = await createClient({
       adapter: { ...swarm, dispose, openSession: async (params, target) => {
         sink = target

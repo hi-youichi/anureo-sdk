@@ -35,7 +35,7 @@ export function executionError(cause: unknown): HarnessError {
 
 export async function releaseSession(session: Session) {
   try {
-    return await session.close({ timeoutMs: stopTimeoutMs })
+    return await session.close({ timeoutMs: null })
   } finally {
     await session.dispose()
   }

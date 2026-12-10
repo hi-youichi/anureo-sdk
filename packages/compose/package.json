@@ -14,7 +14,8 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./dsl": "./src/dsl/index.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

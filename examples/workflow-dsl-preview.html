@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow preview</title>
+<style>
+  :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #172524; background: #edf1ee; }
+  * { box-sizing: border-box; }
+  body { max-width: 1120px; margin: 0 auto; padding: clamp(20px, 5vw, 60px); }
+  h1 { margin: 0 0 24px; font-size: clamp(30px, 5vw, 46px); letter-spacing: -.05em; line-height: 1.2; }
+  h2 { margin: 0 0 14px; font-size: 17px; }
+  .surface { background: #fff; border: 1px solid #d8e1dc; border-radius: 16px; padding: clamp(16px, 3vw, 26px); }
+  #graph { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(75px, .45fr) minmax(140px, 1fr); align-items: center; min-height: 220px; margin-bottom: 18px; background: radial-gradient(#cad7d1 1px, transparent 1px) 0 0 / 16px 16px, #f7faf8; }
+  .node, .edge { background: #fff; font: inherit; color: inherit; cursor: pointer; }
+  .node { border: 1px solid #abbbb3; border-radius: 12px; padding: 15px; text-align: left; }
+  .node strong { display: block; font-size: 20px; line-height: 1.3; }
+  .node .meta, .state { display: block; color: #4a6259; font-size: 13px; }
+  .node .ports { display: block; margin: 10px 0; overflow-wrap: anywhere; }
+  .node[data-state="running"] { border-color: #6a54aa; }
+  .node[data-state="succeeded"] { border-color: #17805e; }
+  .node[data-state="failed"], .node[data-state="unknown"] { border-color: #af564d; }
+  .edge { position: relative; background: transparent; border: 0; padding: 15px 0 0; text-align: center; }
+  .edge::before { display: block; content: ''; height: 2px; background: #60796e; }
+  .edge::after { position: absolute; content: ''; top: 11px; right: 0; border: 5px solid transparent; border-left-color: #60796e; border-right: 0; }
+  .edge span { display: block; padding-top: 6px; overflow-wrap: anywhere; font-size: 12px; }
+  [aria-pressed="true"] { outline: 2px solid #177755; outline-offset: 2px; }
+  .lower { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 18px; }
+  .run-panel label { display: grid; gap: 6px; margin-bottom: 12px; }
+  small { color: #4a6259; }
+  input, textarea { color: inherit; font: inherit; background: #f8faf9; border: 1px solid #b9c7bf; border-radius: 7px; padding: 9px 10px; width: 100%; }
+  #source { resize: vertical; min-height: 200px; font: 13px/1.7 ui-monospace, monospace; white-space: pre; }
+  button[type="submit"] { border: 0; border-radius: 8px; background: #176647; color: white; font: inherit; font-weight: 650; padding: 8px 16px; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #status { margin-left: 8px; }
+  pre { margin: 8px 0 0; padding: 10px; background: #f3f6f4; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; }
+  .return { margin: 18px 0 0; }
+  @media (max-width: 600px) {
+    .lower { grid-template-columns: 1fr; }
+    #graph { grid-template-columns: 1fr; justify-items: stretch; }
+    .edge { justify-self: center; width: 110px; padding: 10px 0; }
+    .edge::before { width: 2px; height: 22px; margin-left: 12px; }
+    .edge::after { top: auto; bottom: 4px; left: 8px; right: auto; border: 5px solid transparent; border-top-color: #60796e; border-bottom: 0; }
+    .edge span { position: absolute; top: 9px; left: 22px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Workflow preview</h1>
+  <section class="surface" id="graph" aria-label="Workflow graph"></section>
+  <div class="lower">
+    <section class="surface">
+      <h2><label for="source">Workflow source</label></h2>
+      <textarea id="source" readonly spellcheck="false"></textarea>
+      <details id="contract"><summary>Type details</summary><pre></pre></details>
+    </section>
+    <section class="surface run-panel">
+      <h2>Run parameters</h2>
+      <form>
+        <div id="parameters"></div>
+        <button type="submit" disabled>Run workflow</button><span id="status" role="status"></span>
+      </form>
+      <p class="return"><strong>Returns</strong> <code id="return-type"></code></p>
+      <pre id="result" aria-label="Workflow result" hidden></pre>
+    </section>
+  </div>
+</main>
+<script type="module">
+const graph = document.querySelector('#graph')
+const sourceField = document.querySelector('#source')
+const form = document.querySelector('form')
+const runButton = form.querySelector('button')
+const status = document.querySelector('#status')
+const result = document.querySelector('#result')
+const contract = document.querySelector('#contract')
+const states = new Map()
+const fields = new Map()
+
+function element(tag, text, className) {
+  const node = document.createElement(tag)
+  node.textContent = text
+  if (className) node.className = className
+  return node
+}
+
+function selectable(item, span, detail) {
+  item.type = 'button'
+  item.setAttribute('aria-pressed', 'false')
+  item.addEventListener('click', () => {
+    for (const button of graph.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === item))
+    sourceField.focus({ preventScroll: true })
+    sourceField.setSelectionRange(span.start, span.end)
+    contract.querySelector('pre').textContent = JSON.stringify(detail, null, 2)
+  })
+  return item
+}
+
+function setState(id, state) {
+  const entry = states.get(id)
+  entry.card.dataset.state = state.status
+  entry.text.textContent = state.code ? `${state.status} · ${state.code}` : state.status
+}
+
+async function load() {
+  const response = await fetch('/workflow')
+  if (!response.ok) throw new Error('Unable to load the workflow.')
+  const { source, plan } = await response.json()
+  sourceField.value = source
+  document.querySelector('#return-type').textContent = plan.result.type
+  const schemas = new Map(plan.types.map(type => [type.id, type.schema]))
+  const describe = port => ({ ...port, schema: schemas.get(port.type) })
+  contract.querySelector('pre').textContent = JSON.stringify({
+    inputs: plan.inputs.map(describe), returns: describe(plan.result),
+  }, null, 2)
+  for (const port of plan.inputs) {
+    const schema = schemas.get(port.type)
+    const stringField = schema?.type === 'string'
+    const field = element(stringField ? 'input' : 'textarea', '')
+    field.required = port.required
+    field.name = port.id
+    if (port.id === 'path' && stringField) field.value = 'intro.md'
+    const label = element('label', `${port.id} · ${port.type}`)
+    label.append(field)
+    document.querySelector('#parameters').append(label)
+    fields.set(port.id, { field, stringField })
+  }
+  for (const [index, node] of plan.nodes.entries()) {
+    if (index > 0) {
+      // This example lays out the two connected nodes in declaration order.
+      const connection = plan.edges.find(edge => edge.to.node === node.id)
+      if (connection) {
+        const input = node.inputs.find(port => port.id === connection.to.port)
+        const line = selectable(element('button', '', 'edge'), connection.span, describe(input))
+        line.setAttribute('aria-label', `${connection.from.node}.${connection.from.port} to ${node.id}.${connection.to.port}`)
+        line.append(element('span', connection.from.port))
+        graph.append(line)
+      }
+    }
+    const card = selectable(element('button', '', 'node'), node.span, {
+      inputs: node.inputs.map(describe), outputs: node.outputs.map(describe),
+    })
+    const ports = element('span', '', 'ports')
+    for (const port of node.inputs) ports.append(element('span', `In  ${port.id} · ${port.type}`, 'meta'))
+    for (const port of node.outputs) ports.append(element('span', `Out  ${port.id} · ${port.type}`, 'meta'))
+    const text = element('span', 'pending', 'state')
+    card.append(element('strong', node.id), element('span', `${node.kind} · ${node.action}`, 'meta'), ports, text)
+    states.set(node.id, { card, text })
+    graph.append(card)
+  }
+  runButton.disabled = false
+}
+
+async function* readLines(stream) {
+  let buffer = ''
+  for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk
+    let end
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      yield JSON.parse(buffer.slice(0, end))
+      buffer = buffer.slice(end + 1)
+    }
+  }
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault()
+  runButton.disabled = true
+  status.textContent = 'Running'
+  result.hidden = true
+  for (const id of states.keys()) setState(id, { status: 'pending' })
+  try {
+    const input = Object.fromEntries([...fields].flatMap(([id, { field, stringField }]) => {
+      if (!field.required && field.value === '') return []
+      return [[id, stringField ? field.value : JSON.parse(field.value)]]
+    }))
+    const response = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+    if (!response.ok) throw new Error((await response.json()).message)
+    let finished = false
+    for await (const message of readLines(response.body)) {
+      if (message.kind === 'snapshot') {
+        for (const [id, state] of Object.entries(message.snapshot.nodes)) setState(id, state)
+      } else if (message.kind === 'event' && message.event.kind === 'node') {
+        setState(message.event.nodeId, message.event.state)
+      } else if (message.kind === 'result') {
+        status.textContent = `Run ${message.result.status}`
+        result.textContent = JSON.stringify(Object.hasOwn(message.result, 'value') ? message.result.value : message.result, null, 2)
+        result.hidden = false
+        finished = true
+      }
+    }
+    if (!finished) throw new Error('The run stream closed before the final result.')
+  } catch (error) {
+    status.textContent = error.message
+  } finally {
+    runButton.disabled = false
+  }
+})
+
+load().catch(error => { status.textContent = error.message })
+</script>
+</body>
+</html>

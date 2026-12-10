@@ -1017,7 +1017,8 @@ export class Session implements SessionEventSink {
   }
 
   private effectiveWait(wait: RequestOptions): RequestOptions {
-    return { signal: wait.signal, timeoutMs: wait.timeoutMs ?? this.options.runtime?.requestTimeoutMs };
+    const timeoutMs = wait.timeoutMs === undefined ? this.options.runtime?.requestTimeoutMs : wait.timeoutMs;
+    return { signal: wait.signal, timeoutMs };
   }
 }
 

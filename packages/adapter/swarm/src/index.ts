@@ -15,16 +15,19 @@ import type { EvolutionController } from './evolution/types'
 import { HookRunner, type SwarmHookOptions, type HookContext } from './hooks'
 import { parseSwarmComposeOptions, type SwarmComposeOptions } from './compose/types'
 import { ComposeRunner } from './compose/runner'
+import { BeePromotion, type SwarmBeePromotionOptions } from './bee-promotion'
 import { MANAGEMENT_TOOLS } from './management-tools'
 import { MEMBER_SERVER_NAME, MEMBER_COMPOSE_TOOLS, mainComposeTools } from './compose/tools'
 export type { SwarmHooks, SwarmHookOptions, HookContext, HookDiagnostic, SwarmAssignment, AssignmentRevisionPin, DelegationSnapshot, TaskSnapshot, AssessmentSnapshot, TurnSnapshot, BeforeDelegateResult, Immutable } from './hooks'
 
 export { parseBeeProfile, type BeeProfile, type BeeProfileScope, type BeeProfileSource, type BeeProfileRegistration, type BeeProfileReference } from './profiles'
+export type { SwarmBeePromotionOptions } from './bee-promotion'
 export type { BeeProfileReview } from './profile-review'
 export { parseModelGuidance, parseModelCatalog, type ModelGuidance, type SwarmModel, type SwarmBackendModelCatalog, type SwarmModelCatalog, type BeeExecutionSelection } from './models'
 export type { SwarmResultOptions, ResultDescriptor } from './results'
 export type { SwarmMailboxOptions, CompletionNotice } from './coordination/mailbox'
 export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext } from './compose/types'
+export type { SwarmDslWorkflow, SwarmWorkflowGraph } from './compose/types'
 export { parseSwarmComposeOptions, parseSwarmComposeRegistration } from './compose/types'
 export type {
   SwarmComposeRegistration as SwarmWorkflowRegistration, SwarmComposeOptions as SwarmWorkflowOptions,
@@ -61,6 +64,8 @@ export interface SwarmAdapterOptions extends SwarmHookOptions {
     onResult: (review: BeeProfileReview, context: HookContext) => void | Promise<void>
     feedback?: string
   }
+  /** Persist and resume fixed Bees created when temporary Bees finish. */
+  beePromotion?: SwarmBeePromotionOptions
   /** Register Compose tasks executable by the host, the main agent and members. */
   compose?: SwarmComposeOptions
   /** @deprecated Use compose. */
@@ -75,6 +80,10 @@ const capabilities: Capabilities = {
 
 export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter {
   const { backend } = options
+  if (options.beePromotion && (typeof options.beePromotion.directory !== 'string' || !options.beePromotion.directory.trim())) {
+    throw new HarnessSdkError('SWARM_INVALID_BEE_PROMOTION', 'A private storage directory is required')
+  }
+  const promotionOptions = options.beePromotion && { ...options.beePromotion }
   const limits: SwarmLimits = { maxBees: 8, maxConcurrentTasks: 3, maxTasksPerTurn: 16, settleTimeoutMs: 30_000, ...options.limits }
   for (const value of Object.values(limits)) if (!Number.isSafeInteger(value) || value < 1) throw new HarnessSdkError('SWARM_INVALID_LIMITS')
   // Validate before opening the bridge or borrowing native sessions; detach caller-owned options.
@@ -114,7 +123,13 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
       if (params.mode !== 'new') throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
       const { cwd, model, instructions, permissionMode, config, mcpServers } = params
       if (mcpServers?.some(server => server.name === 'anureo-swarm')) throw new HarnessSdkError('SWARM_RESERVED_MCP_NAME')
-      const members = new BeeManager(params, sink, backendFor, profiles, limits, reviews, new HookRunner(options, options.evolution?.controller.hooks), options.evolution?.controller, runtime)
+      const promotion = promotionOptions && new BeePromotion(promotionOptions, cwd, params, backend.identity)
+      const generated = promotion ? (await promotion.list(undefined, 16)).records.flatMap(record => promotion.registration(record) ?? []) : []
+      const displayedProfiles = generated.length ? new BeeProfileRegistry([
+        ...profiles.entries, ...generated.filter(entry => !profiles.resolve(entry.profile.id, 'project')),
+      ]) : profiles
+      const tools = promotion ? MANAGEMENT_TOOLS : MANAGEMENT_TOOLS.filter(tool => !['bee_finish', 'bee_profiles'].includes(tool.name))
+      const members = new BeeManager(params, sink, backendFor, profiles, limits, reviews, new HookRunner(options, options.evolution?.controller.hooks), options.evolution?.controller, runtime, promotion)
       const wrapTool = async (promise: Promise<unknown>): Promise<CallToolResult> => {
         try {
           const response = { content: [{ type: 'text' as const, text: JSON.stringify(await promise) }] }
@@ -132,11 +147,12 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
       }
       const bridge = await bridges.create((name, args, signal) => wrapTool(
         runner && /^(compose|workflow)_/.test(name) ? runner.callMain(name, args, signal) : members.call(name, args, signal)),
-        ...(compose ? [{ tools: [...MANAGEMENT_TOOLS, ...mainComposeTools(!!compose.loadFile)], aliases: ['workflow_list', 'workflow_run', 'workflow_status'] }] : []))
+        { tools: compose ? [...tools, ...mainComposeTools(!!compose.loadFile)] : tools,
+          ...(compose ? { aliases: ['workflow_list', 'workflow_run', 'workflow_status'] } : {}) })
       try {
-        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(profiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
+        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(displayedProfiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile, !!promotion), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
         if (disposed) { await releaseSession(main); throw new HarnessSdkError('RUNTIME_DISPOSED') }
-        const session = new SwarmSession(params, sink, capabilities, main, members, bridge, profiles, () => { sessions.delete(session) }, runner)
+        const session = new SwarmSession(params, sink, capabilities, main, members, bridge, () => { sessions.delete(session) }, runner)
         sessions.add(session)
         return session
       } catch (cause) {

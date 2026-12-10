@@ -1,4 +1,6 @@
 // Assembles the harness adapter, runs one turn and emits the output contract; it must not parse CLI input.
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { createClient, type Client, type HarnessAdapter } from '@anureo/sdk'
 import type { SwarmAdapterOptions, SwarmModel } from '@anureo/adapter-swarm'
 import type { AhpEvent } from '@anureo/protocol'
@@ -148,6 +150,7 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       }
       adapter = createSwarmAdapter({
         backend, profileEntries: profiles, profileReview, modelCatalog,
+        beePromotion: { directory: join(options.homeDirectory ?? homedir(), '.anureo', 'fixed-bee-sessions') },
         compose: {
           registrations: composeRegistrations.map(({ scope: _scope, sourceFile: _sourceFile, ...registration }) => registration),
           journalDirectory: composeJournalDirectory(project),

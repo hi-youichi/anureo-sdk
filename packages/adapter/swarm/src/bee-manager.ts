@@ -16,6 +16,7 @@ import { CompletionMailbox, type SwarmMailboxOptions } from './coordination/mail
 import { OperationStore } from './coordination/operations'
 import { managementArguments } from './management-dispatch'
 import type { ManagementBridgeLease } from './management-bridge'
+import type { BeePromotion, PromotedBee } from './bee-promotion'
 
 /** `settleTimeoutMs` bounds only the wait for already-cancelled members to confirm they stopped; it never limits how long a member may run. */
 export interface SwarmLimits { maxBees: number; maxConcurrentTasks: number; maxTasksPerTurn: number; settleTimeoutMs: number }
@@ -24,8 +25,8 @@ export interface ComposeCoordinator {
   attachMemberServer(beeId: string): Promise<ManagementBridgeLease | undefined>
 }
 type Message = { messageId: string; taskId: string; attemptId: string; beeId: string; message: string; delivery: 'currentTurn' | 'nextAssignment'; state: 'queued' | 'submitted' | 'rejected' | 'unknown'; reasonCode?: string; reservedBy?: string; revisionId?: string; targetTaskId?: string; targetAttemptId?: string; runId?: string }
-type Bee = { id: string; name: string; role: string; backend: MemberBackend; requestedModel?: string; selection: BeeExecutionSelection; profile?: BeeProfile; profileSource?: BeeProfileSource; sourceFile?: string; composeInstructions?: string; memberServer?: ManagementBridgeLease; session?: Session; sessionRevision?: string; fallback?: string; busy?: string; poisoned?: boolean; closing?: boolean; review?: Promise<void>; pending?: Message[] }
-type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema }
+type Bee = { id: string; name: string; role: string; backend: MemberBackend; requestedModel?: string; selection: BeeExecutionSelection; profile?: BeeProfile; profileSource?: BeeProfileSource; sourceFile?: string; composeInstructions?: string; memberServer?: ManagementBridgeLease; session?: Session; sessionRevision?: string; fallback?: string; busy?: string; poisoned?: boolean; closing?: boolean; forked?: PromotedBee; promoted?: PromotedBee; lastCompleted?: { boundary: Boundary; open: Parameters<MemberBackend['client']['sessions']['create']>[0] }; review?: Promise<void>; pending?: Message[] }
+type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema; workflowNodeId?: string }
 type Task = { id: string; attemptId: string; beeId: string; turnId: string; phase: TaskPhase; origin: Pick<Bee, 'profile' | 'profileSource' | 'sourceFile'>; execution: SwarmExecution; selection: Immutable<BeeExecutionSelection>; state: 'running' | TurnResult['status']; result?: TurnResult; error?: HarnessError; output?: ResultDescriptor; done: Promise<void>; assignment: SwarmAssignment; compose?: ComposeTaskMeta; pin?: Immutable<AssignmentRevisionPin>; snapshot?: Immutable<TaskSnapshot>; assessment?: Immutable<AssessmentSnapshot>; assessing?: Promise<unknown>; activeTurn?: Turn; messages: Message[]; messageTail: Promise<void> }
 
 const MEMBER_TOOLS_INSTRUCTIONS = 'The anureo-swarm-member MCP server offers compose_list, compose_run, compose_status and compose_send. Use these tools when your assignment calls for a registered Compose task. Its steps appear under your assignment. compose_send targets steps of runs you started.'
@@ -44,6 +45,7 @@ export class BeeManager {
   private waiting = new AbortController()
   private waiters = 0
   private readonly operations = new OperationStore()
+  private readonly captures = new Map<string, Promise<PromotedBee | undefined>>()
   private turnId?: string
   private accepting = false
   private closed = false
@@ -53,7 +55,7 @@ export class BeeManager {
   constructor(private readonly params: SessionOpenParams, private readonly sink: SessionEventSink,
     private readonly backendFor: (role: string) => MemberBackend, private readonly profiles: BeeProfileRegistry,
     private readonly limits: SwarmLimits, private readonly reviews?: ProfileReviews, private readonly hooks = new HookRunner(), private readonly evolution?: EvolutionController,
-    runtime: { results?: SwarmResultOptions; mailbox?: SwarmMailboxOptions } = {}) {
+    runtime: { results?: SwarmResultOptions; mailbox?: SwarmMailboxOptions } = {}, private readonly promotion?: BeePromotion) {
     this.results = new ResultStore(runtime.results)
     this.mailbox = new CompletionMailbox(runtime.mailbox)
     this.tasks = new TaskStore(limits, task => { if (task.output) this.results.expire(task.output.resultRef) }, 8, 128, task => {
@@ -114,19 +116,36 @@ export class BeeManager {
       if (Buffer.byteLength(message) > 16 * 1024 || !['currentTurn', 'nextAssignment'].includes(args.delivery as string)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
       return this.operations.run(name, args.operationKey, args, () => this.send(taskId, message, args.delivery as Message['delivery'])).then(receipt => ({ ...receipt, message: undefined, reservedBy: undefined }))
     }
+    if (name === 'bee_profiles') {
+      if (!this.promotion) throw new HarnessSdkError('SWARM_BEE_PROMOTION_DISABLED')
+      const { records, nextCursor } = await this.promotion.list(args.cursor === undefined ? undefined : text('cursor'))
+      return { profiles: records.map(record => ({
+        beeId: record.beeId,
+        state: record.recoveryRequired ? 'recovery_required' : record.profile ? 'ready' : 'profile_pending',
+        ...(record.profile && { profileId: record.profile.id, name: record.profile.name }),
+      })), nextCursor }
+    }
+    if (name === 'bee_finish') return this.finishBee(text('beeId'))
     if (name === 'bee_create') {
       if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
       if (args.profileScope !== undefined && (!['user', 'project'].includes(args.profileScope as string) || args.profileId === undefined)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'profileScope requires profileId and must be user or project')
-      const registration = args.profileId === undefined ? undefined : this.profiles.resolve(text('profileId'), args.profileScope as BeeProfileScope | undefined)
+      const turnId = this.turnId
+      const id = args.profileId === undefined ? undefined : text('profileId')
+      const scope = args.profileScope as BeeProfileScope | undefined
+      const promoted = id && scope !== 'user' && this.promotion ? await this.promotion.forProfile(id) : undefined
+      const registration = id === undefined ? undefined : await this.resolveProfile(id, scope, promoted)
+      if (this.closed || !this.accepting || this.turnId !== turnId) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
+      if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
       const profile = registration?.profile
       if (args.profileId !== undefined && (!profile || args.role !== undefined || args.name !== undefined || args.model !== undefined)) throw new HarnessSdkError('SWARM_INVALID_PROFILE')
       const role = profile?.id ?? text('role')
       if (!isBeeId(role)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'role must be a lowercase slug matching ^[a-z][a-z0-9-]{0,39}$')
-      const backend = this.backendFor(role)
+      const continued = promoted?.profile && registration?.source?.namespace === this.promotion?.directory ? promoted : undefined
+      const backend = continued ? this.promotionBackend(continued) : this.backendFor(role)
       const requestedModel = profile ? profile.model : selectTemporaryModel(args.model, backend)
       const requestedEffort = selectEffort(profile ? profile.effort : args.effort, requestedModel, backend)
       const selectionReason = profile ? undefined : parseSelectionReason(args.selectionReason, backend)
-      const bee: Bee = { id: randomUUID(), role, name: profile?.name ?? text('name'), backend, requestedModel, selection: executionSelection(backend, requestedModel, !!profile, selectionReason, requestedEffort), profile, profileSource: registration?.source, sourceFile: registration?.sourceFile }
+      const bee: Bee = { id: randomUUID(), role, name: profile?.name ?? text('name'), backend, requestedModel, selection: executionSelection(backend, requestedModel, !!profile, selectionReason, requestedEffort), profile, profileSource: registration?.source, sourceFile: registration?.sourceFile, promoted: continued }
       this.bees.set(bee.id, bee)
       this.beeChanges.touch()
       await this.attachServer(bee)
@@ -186,7 +205,7 @@ export class BeeManager {
       await this.closeBee(bee)
       return { closed: true }
     }
-    if (bee.busy || bee.poisoned || bee.closing) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
+    if (bee.busy || bee.poisoned || bee.closing || bee.forked) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
     this.tasks.checkCapacity()
     const assignment = { task: text('task'), context: text('context'), constraints: text('constraints'), expectedOutput: text('expectedOutput') }
     const task: Task = { id: randomUUID(), attemptId: randomUUID(), beeId: bee.id, turnId: this.turnId, phase: 'accepted', origin: structuredClone({ profile: bee.profile, profileSource: bee.profileSource, sourceFile: bee.sourceFile }), execution: new SwarmExecution(), selection: snapshot(bee.selection), state: 'running', done: Promise.resolve(), assignment, messages: [], messageTail: Promise.resolve() }
@@ -215,10 +234,78 @@ export class BeeManager {
     return bee.id
   }
 
-  async closeComposeBee(beeId: string): Promise<void> {
+  async closeComposeBee(beeId: string, completed = false): Promise<void> {
     const bee = this.bees.get(beeId)
     if (!bee || bee.busy || bee.closing) return
-    await this.closeBee(bee).catch(() => {})
+    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !this.closed) {
+      try {
+        const record = await this.captureBee(bee)
+        if (record) void this.promotion.complete(bee.backend, record).catch(cause => this.hooks.error('beePromotion', cause))
+        return
+      } catch (cause) { this.hooks.error('beePromotion', cause) }
+    }
+    if (this.bees.has(beeId)) await this.closeBee(bee).catch(() => {})
+  }
+
+  async resolveProfile(id: string, scope?: BeeProfileScope, record?: PromotedBee) {
+    const configured = this.profiles.resolve(id, scope)
+    if (scope === 'user' || configured?.source?.scope === 'project' || !this.promotion) return configured
+    const promoted = record ?? await this.promotion.forProfile(id)
+    return (promoted && this.promotion.registration(promoted)) ?? configured
+  }
+
+  private promotionBackend(record: PromotedBee): MemberBackend {
+    // Empty is not a legal member route, so it always selects the configured default.
+    return this.backendFor(record.route.kind === 'member' ? record.route.key : '')
+  }
+
+  private async finishBee(beeId: string) {
+    if (!this.promotion) throw new HarnessSdkError('SWARM_BEE_PROMOTION_DISABLED')
+    const pending = this.captures.get(beeId)
+    const bee = this.bees.get(beeId)
+    const record = pending ? await pending : bee ? await this.captureBee(bee) : await this.promotion.get(beeId)
+    if (!record) {
+      if (!bee) throw new HarnessSdkError('SWARM_UNKNOWN_BEE')
+      return { beeId, state: 'skipped', reason: 'no_completed_turn' }
+    }
+    const promoted = await this.promotion.complete(this.promotionBackend(record), record)
+    return { beeId, state: 'ready', profileId: promoted.profile!.id, profileScope: 'project' }
+  }
+
+  private captureBee(bee: Bee): Promise<PromotedBee | undefined> {
+    if (bee.busy || bee.poisoned || bee.closing || bee.profile) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
+    bee.closing = true
+    const pending = (async () => {
+      try {
+        if (bee.forked) await this.promotion!.save(bee.forked)
+        else if (bee.session && bee.lastCompleted) {
+          const { boundary, open } = bee.lastCompleted
+          await this.promotion!.capture(bee.id, bee.backend, bee.session, open, boundary, bee.selection.requestedEffort, record => {
+            bee.forked = record
+          })
+        }
+      } catch (cause) {
+        const error = sdkError(cause)
+        if (error.code !== 'SWARM_BEE_PROMOTION_UNSUPPORTED' && !error.outcomeUnknown) {
+          bee.closing = false
+          throw cause
+        }
+        await this.releaseFinishedBee(bee)
+        throw cause
+      }
+      await this.releaseFinishedBee(bee)
+      return bee.forked
+    })().finally(() => this.captures.delete(bee.id))
+    this.captures.set(bee.id, pending)
+    return pending
+  }
+
+  private async releaseFinishedBee(bee: Bee) {
+    try { await this.release(bee) }
+    finally {
+      this.bees.delete(bee.id)
+      this.beeChanges.touch()
+    }
   }
 
   composeDelegate(beeId: string, step: { task: string; context?: string; constraints?: string; expectedOutput?: string; outputSchema?: JsonSchema }, meta: ComposeTaskMeta): { taskId: string; outcome: Promise<{ state: Task['state']; result?: TurnResult }> } {
@@ -352,7 +439,7 @@ export class BeeManager {
    * preference to the top-level field). Without the latter, a parent opened with
    * `config: { permissionMode: 'read-only' }` would leave members on the backend's default mode.
    */
-  private memberOpen(bee: Bee, model: string | undefined, instructions: string, effort: string | undefined) {
+  private memberOpen(bee: Bee, model: string | undefined, instructions: string, effort: string | undefined): Parameters<MemberBackend['client']['sessions']['create']>[0] {
     const inherited = this.params.config?.permissionMode
     const config = { ...(inherited !== undefined ? { permissionMode: inherited } : {}), ...effortConfig(effort, bee.backend) }
     return {
@@ -367,7 +454,7 @@ export class BeeManager {
     let profile = bee.profile
     let experiences: readonly string[] = []
     const started = Date.now()
-    const compose = task.compose && { composeId: task.compose.composeId, runId: task.compose.runId, runItemId: task.compose.runItemId, depth: task.compose.depth }
+    const compose = task.compose && { composeId: task.compose.composeId, runId: task.compose.runId, runItemId: task.compose.runItemId, depth: task.compose.depth, ...(task.compose.workflowNodeId !== undefined ? { workflowNodeId: task.compose.workflowNodeId } : {}) }
     const legacy = task.compose?.legacy ? { runId: task.compose.runId, depth: task.compose.depth } : undefined
     const composeExtensions = { ...(compose ? { compose } : {}), ...(legacy ? { workflow: legacy } : {}) }
     const item: SubagentItem = { id: task.id, type: 'subagent', subagentId: bee.id, name: bee.name, task: assignment.task, state: 'running', status: 'running', startedAt: new Date(started).toISOString(), ...(task.compose?.parentTaskId ? { parentItemId: task.compose.parentTaskId } : {}), extensions: { swarm: { kind: profile ? 'fixed' : 'temporary', attemptId: task.attemptId, ...profileDetails(bee), ...composeExtensions, execution: task.selection } } }
@@ -383,6 +470,7 @@ export class BeeManager {
     let dispatched = false
     let carried: Message[] = []
     let itemStarted = false
+    let releaseWriter: (() => void) | undefined
     try {
       if (profile && this.evolution) {
         const configured = profile
@@ -433,10 +521,17 @@ export class BeeManager {
       if (task.execution.stopped) throw new Error('SWARM_HOOK_ABORTED')
       if (!bee.session && !task.execution.stopped) {
         task.phase = 'starting'
-        bee.session = await backend.sessions.create(open, { signal: task.execution.signal }).catch(async cause => {
+        const openMember = async (options: typeof open) => {
+          if (!bee.promoted) return backend.sessions.create(options, { signal: task.execution.signal })
+          const reopened = await this.promotion!.resume(bee.backend, bee.promoted, options, task.execution.signal)
+          releaseWriter = reopened.release
+          bee.promoted = reopened.record
+          return reopened.session
+        }
+        bee.session = await openMember(open).catch(async cause => {
           if (!instructionsUnsupported(cause)) throw cause
           bee.fallback = instructions
-          return backend.sessions.create({ ...open, instructions: undefined }, { signal: task.execution.signal })
+          return openMember({ ...open, instructions: undefined })
         })
         bee.sessionRevision = task.pin?.revisionId
       }
@@ -456,6 +551,9 @@ export class BeeManager {
           for (const message of carried) message.state = 'submitted'
         },
       }) : { status: 'interrupted', text: '', items: [] }
+      if (task.result.status === 'completed' && !profile && boundary && this.promotion) {
+        bee.lastCompleted = { boundary, open: { ...open, instructions: bee.fallback ? undefined : instructions } }
+      }
       if (task.result.status === 'completed' && profile && this.reviews && boundary && bee.session) {
         bee.review = this.reviews.start(backend, bee.session, { ...open, instructions: bee.fallback ? undefined : instructions }, profile, boundary, false, { profileSource: bee.profileSource, sourceFile: bee.sourceFile })
       }
@@ -491,6 +589,26 @@ export class BeeManager {
         // Expose terminal state only when bee_assess can consume its snapshot.
         task.error = task.result!.status === 'completed' ? undefined : task.result!.error
         task.output = this.results.put(task.id, task.attemptId, task.result!)
+        if (releaseWriter && bee.session) {
+          try {
+            await bee.review
+            const binding = bee.session.reference.binding
+            try { await releaseSession(bee.session) }
+            catch (cause) {
+              await this.promotion!.updateBinding(bee.promoted!, binding, true)
+              throw cause
+            }
+            await this.promotion!.updateBinding(bee.promoted!, binding, !!bee.poisoned)
+          } catch (cause) {
+            this.uncertain = true
+            bee.poisoned = true
+            this.hooks.error('beePromotion', cause)
+          } finally {
+            bee.session = undefined
+            bee.fallback = undefined
+            releaseWriter()
+          }
+        }
         task.state = terminalState
         task.phase = 'terminal'
         if (bee.busy === task.id) bee.busy = undefined
@@ -513,6 +631,8 @@ export class BeeManager {
     this.mailbox.close()
     this.tasks.close()
     await this.settle()
+    await Promise.allSettled([...this.captures.values()])
+    await this.promotion?.drain()
     const results = await Promise.allSettled([...this.bees.values()].map(bee => this.release(bee)))
     this.bees.clear()
     this.results.close()
@@ -528,8 +648,6 @@ export class BeeManager {
     } catch (cause) { this.uncertain = true; bee.poisoned = true; throw cause }
     if (!bee.session) return
     try {
-      // Completed task results are our stop evidence. Some backends conservatively
-      // report unconfirmed on close even for an already terminal session.
       await releaseSession(bee.session)
     } catch (cause) { this.uncertain = true; bee.poisoned = true; throw cause }
   }

@@ -43,6 +43,7 @@ try {
 - **Fixed bees.** Supply `profiles` as a list of `BeeProfile` objects. Each has an `id`, `name`, `description`, `instructions`, and optional `model` for its backend. IDs are lowercase slugs up to 40 characters and start with a letter. The main agent uses the description to select a bee. Each created bee opens its session on first assignment using the profile's model and instructions, then retains that session for follow-up assignments. For backends that reject session instructions, Swarm includes them in the assignment prompt. Start a prompt with `@<id>` to instruct the main agent to delegate to that fixed bee before answering.
 - **Profile loading.** Applications can import `parseBeeProfile(value)` from `@anureo/adapter-swarm` to validate their own data. The [CLI](../../../apps/cli/README.md#fixed-swarm-bees) loads profiles from user and project files.
 - **Profile origins.** To retain same-ID profiles from different directories, supply `profileEntries: BeeProfileRegistration[]` instead of `profiles` (the options are mutually exclusive). Each registration has `profile`, optional `source: { scope: 'user' | 'project', namespace?: string }`, and optional `sourceFile`. The package also exports `BeeProfileScope`, `BeeProfileSource` and `BeeProfileReference`. The application discovers files and supplies a stable namespace such as their absolute directory; the adapter does not scan the filesystem. Duplicate IDs within one scope are rejected. Default selection prefers project, then user, then unscoped entries. Start a prompt with `@user/<id>` or `@project/<id>` to select an origin explicitly; missing explicit origins fail without fallback. The main agent sees both origins and the default selection. Creation results, status and assignment events include `profileId` and, when registered, `profileScope`, `profileSource` and `sourceFile`. Hooks and `BeeProfileReview` carry `profileSource` and `sourceFile` independently of profile content.
+- **Create a fixed Bee from a completed temporary Bee.** Set `beePromotion: { directory }` to a private, durable state directory. The main agent calls `bee_finish({ beeId })` after the last assignment. The adapter forks through the Bee’s last completed turn, saves the fork reference, and asks the forked Bee to generate its reusable profile. After registration, call `bee_create({ profileId, profileScope: "project" })` to continue on the fork. Compose does this when it retires an idle pooled Bee after a successful outer turn.
 - **Profile review.** Set `profileReview: { onResult, feedback? }` to review successful fixed-bee assignments. Swarm forks the member's underlying Session through its completed Turn and appends a review prompt. The fork uses the member's opening configuration and permissions. The foreground Turn can finish before the callback fires. Dispose the swarm Client before releasing borrowed backend Clients to drain reviews and callbacks. `BeeProfileReview` reports a proposed patch, a skip, or a failure, with native cache usage when available. Backends without a completed-turn fork capability report a skip.
 
 - **Conversation.** Open a new Session and call `submit({ input })` for each text prompt. One turn can be active at a time. The outer Turn handle is available while execution is in progress. The main agent's Session stays open for the conversation. Main and member execution have no default result-wait deadline. Use `turn.result({ timeoutMs: null })` for an unlimited caller wait; explicit interruption and bounded submission, stop, and cleanup waits remain available.
@@ -153,6 +154,8 @@ Swarm injects a session-isolated, authenticated local HTTP MCP server named `anu
 | `bee_send` | Provide `taskId`, `message` (at most 16 KiB UTF-8), `delivery` and required `operationKey`. `currentTurn` requires an active matched Turn and backend atomic steering; `nextAssignment` queues data for the bee's next explicit delegation without starting work. Receipt state is `queued`, `submitted`, `rejected` or `unknown`. |
 | `bee_assess` | Records the main agent's assessment of a terminal current-turn task: `taskId`, `verdict` (`accepted`, `needs_revision`, `rejected`), `reason`, and `evidence` string array. Identical retries are idempotent; conflicting retries fail. Unassessed tasks are not accepted. Acceptance does not validate improvement. |
 | `bee_cancel` | Cancels `taskId` and waits for its terminal outcome. |
+| `bee_finish` | When promotion is configured, finish an idle temporary Bee and return its fixed profile ID. Use the same Bee ID to retry profile generation after the fork has been saved. |
+| `bee_profiles` | List generated fixed Bees and registrations awaiting profile generation. |
 | `bee_close` | Cancels a bee's current task and releases its session. |
 | `compose_list` | Lists registered Compose tasks (`id`, `description`, `revision`, and optional `argsSchema`). Served only when `compose` is configured. |
 | `compose_run` | Starts a registered task by `composeId` or, when the host provides `compose.loadFile`, runs a file by `path`. Both forms accept JSON `args` and optional `resumeFrom`. Returns `runId` immediately while bees execute within the current turn. |
@@ -167,6 +170,12 @@ Task waits and completion reads are independent, non-consuming observations of t
 Mutating tools also accept optional `operationKey`, while `bee_send` requires it. Obtain `operationScope` from creation, delegation or status and form `<operationScope>:<unique nonce>`. Retrying the same tool/key and arguments reuses its command/receipt; changing arguments produces `SWARM_OPERATION_CONFLICT`. New commands require the current scope. Keep the same key after a transport timeout, because cancellation of the caller's observation does not undo an admitted command. Scopes are bounded (128 commands each, normally eight scopes); queued/unknown message receipts pin their scope, with a hard limit of 64 scopes. Expired scopes fail rather than start duplicate work. These records are in-memory; operations without a key have no business-level retry guarantee.
 
 <a id="workflow-execution"></a>
+
+### Generated fixed Bees
+
+The state directory is scoped to the working directory, Swarm backend identity, and member permission settings. Use a separate private state root for each principal or access scope. The fork retains the temporary Bee’s conversation and tool results. The generated profile supplies its name, description, and reusable instructions. The adapter keeps the original backend route and requested model settings, establishes fresh member tool connections on resume, and uses a SQLite writer reservation to serialize assignments across processes. Promotion needs a backend with completed-turn fork and native resume, and a runtime with Bun SQLite or Node SQLite support.
+
+The saved fork reference is a checkpoint. If profile generation fails, `bee_profiles` lists it as `profile_pending`, and a later `bee_finish({ beeId })` continues on the same fork. After a confirmed failure, omit `operationKey` or use a fresh one for that retry. An unknown execution outcome reports `recovery_required`. A temporary Bee without a completed turn is released, and cancelled or interrupted Compose turns release their pooled Bees.
 
 ## Anureo Compose
 
@@ -214,6 +223,14 @@ step counts, and any new journal ID. The item ID identifies this invocation even
 when several resumes use the same source run. Bee items link to it with
 `extensions.swarm.compose.runItemId`. A journal-only replay still publishes a
 terminal run item.
+
+To bridge a declarative workflow, supply `loadWorkflow(file, revision, signal)`.
+The host directive `/compose dsl` accepts a JSON object with `file`, `revision`,
+and `args`. The loader verifies the requested revision and returns the graph
+and its runner. The Compose item carries that graph, node states and a bounded
+result under `extensions.swarm.compose.workflow`. Bee items carry
+`extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
+turn and do not use the Compose journal.
 
 Admission and lifecycle contracts:
 

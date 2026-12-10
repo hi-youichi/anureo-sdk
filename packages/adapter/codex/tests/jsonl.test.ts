@@ -66,6 +66,17 @@ describe('native JSONL transport', () => {
     expect(f.writes).toHaveLength(1); await f.client.dispose()
   })
 
+  test('an unlimited request still accepts a reply after the transport default deadline', async () => {
+    const f = fixture({ options: { timeoutMs: 5 } })
+    const reply = f.client.request('thread/unsubscribe', {}, null).catch(cause => cause)
+    try {
+      await expect(f.client.request('bounded')).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' })
+      const { id } = JSON.parse(f.writes[0]!)
+      f.stdout.write(JSON.stringify({ id, result: { status: 'unsubscribed' } }) + '\n')
+      expect(await reply).toEqual({ status: 'unsubscribed' })
+    } finally { await f.client.dispose() }
+  })
+
   test('a timed-out RPC keeps write capacity while stdin is blocked', async () => {
     const f = fixture({ options: { maxPending: 1, timeoutMs: 20 } })
     const releaseWrite = Promise.withResolvers<void>()

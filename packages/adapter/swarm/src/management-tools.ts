@@ -2,8 +2,8 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 
 const string = { type: 'string', minLength: 1, maxLength: 16000 } as const
 function tool(name: string, description: string, properties: Record<string, object>, required: string[]): Tool {
-  const mutates = ['bee_delegate', 'bee_assess', 'bee_cancel', 'bee_close'].includes(name)
-  return { name, description, inputSchema: { type: 'object', properties: { ...properties, ...(mutates ? { operationKey: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional <operationScope>:<nonce> for safe retries; obtain operationScope from bee_create, bee_delegate or bee_status.' } } : {}) }, required, additionalProperties: false }, annotations: { readOnlyHint: ['bee_status', 'bee_wait', 'bee_receive', 'bee_result_read'].includes(name), destructiveHint: false, openWorldHint: false } }
+  const mutates = ['bee_delegate', 'bee_assess', 'bee_cancel', 'bee_close', 'bee_finish'].includes(name)
+  return { name, description, inputSchema: { type: 'object', properties: { ...properties, ...(mutates ? { operationKey: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional <operationScope>:<nonce> for safe retries; obtain operationScope from bee_create, bee_delegate or bee_status.' } } : {}) }, required, additionalProperties: false }, annotations: { readOnlyHint: ['bee_status', 'bee_wait', 'bee_receive', 'bee_result_read', 'bee_profiles'].includes(name), destructiveHint: false, openWorldHint: false } }
 }
 export const MANAGEMENT_TOOLS: Tool[] = [
   {
@@ -42,5 +42,7 @@ export const MANAGEMENT_TOOLS: Tool[] = [
   tool('bee_result_read', 'Read full member report text by resultRef. Follow nextCursor until done. Cursors belong to one result and session; omitted or expired results fail explicitly.', { resultRef: string, cursor: string, maxBytes: { type: 'integer', minimum: 4, maximum: 32768 } }, ['resultRef']),
   tool('bee_send', 'Send supplemental information for a task. currentTurn requires atomic turn steering; nextAssignment queues for the next explicit delegation and never starts work. submitted means backend acceptance, not model comprehension. operationKey is required: <operationScope>:<nonce>. Retry the same key and arguments to read its receipt; never resend an unknown delivery with a fresh key.', { taskId: string, message: string, delivery: { type: 'string', enum: ['currentTurn', 'nextAssignment'] }, operationKey: { type: 'string', minLength: 1, maxLength: 256 } }, ['taskId', 'message', 'delivery', 'operationKey']),
   tool('bee_cancel', 'Cancel a task and wait for its stop outcome.', { taskId: string }, ['taskId']),
+  tool('bee_finish', 'Finish an idle temporary Bee after all assignments are delivered. Fork its last completed turn and register a fixed Bee. Retry with the same beeId if registration fails after the fork.', { beeId: string }, ['beeId']),
+  tool('bee_profiles', 'List fixed Bees and pending profile registrations created from completed temporary Bees in this workspace. Pass nextCursor as cursor to read the next page.', { cursor: string }, []),
   tool('bee_close', 'Cancel work and release a bee session.', { beeId: string }, ['beeId']),
 ]

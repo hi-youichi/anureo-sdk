@@ -98,8 +98,9 @@ export class CodexJsonlClient {
    * Admission and frame preparation failures are definite, as are CodexRpcError replies. Timeout,
    * failed process writes, malformed responses and disposal report unknown outcomes without replay
    * or native cancellation. A timeout does not release write capacity until the write settles.
+   * Explicit null waits for the reply or a transport failure without a response deadline.
    */
-  request<T = unknown>(method: string, params: NativeRecord = {}): Promise<T> {
+  request<T = unknown>(method: string, params: NativeRecord = {}, timeoutMs: number | null = this.options.timeoutMs ?? 30_000): Promise<T> {
     if (this.closed) return Promise.reject(new HarnessSdkError('CONNECTION_CLOSED'))
     const maxPending = this.options.maxPending ?? 128
     if (this.pending.size >= maxPending || this.queuedRequests >= maxPending) return Promise.reject(new HarnessSdkError('BACKPRESSURE_EXCEEDED'))
@@ -115,10 +116,10 @@ export class CodexJsonlClient {
     if (this.closed) return Promise.reject(new HarnessSdkError('CONNECTION_CLOSED'))
     if (this.pending.size >= maxPending || this.queuedRequests >= maxPending) return Promise.reject(new HarnessSdkError('BACKPRESSURE_EXCEEDED'))
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pending.delete(id)
         reject(new HarnessSdkError('REQUEST_TIMEOUT', 'Native request outcome is unknown', false, true))
-      }, this.options.timeoutMs ?? 30_000)
+      }, timeoutMs)
       this.pending.set(id, { resolve: value => resolve(value as T), reject, timer })
       this.queuedRequests++
       void this.enqueueWrite(encoded).finally(() => { this.queuedRequests-- }).catch(() => {
@@ -293,5 +294,5 @@ export class CodexJsonlClient {
 interface PendingRequest {
   resolve(value: unknown): void
   reject(cause: unknown): void
-  timer: ReturnType<typeof setTimeout>
+  timer: ReturnType<typeof setTimeout> | undefined
 }

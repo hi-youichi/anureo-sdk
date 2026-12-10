@@ -55,6 +55,7 @@ for await (const line of lines) {
   const frame = JSON.parse(line);
   const p = frame.params ?? {};
   if (frame.id === undefined) continue;
+  if (frame.method === 'thread/unsubscribe' && mode === 'unsubscribe-no-reply') continue;
   let result = {};
   if (frame.method === 'account/read') result = { account: null, requiresOpenaiAuth: false };
   if (frame.method === 'thread/start') result = { thread: { id: 'thread' } };

@@ -218,10 +218,12 @@
       "version": "0.3.21",
       "dependencies": {
         "@anureo/adapter-swarm": "workspace:*",
+        "@anureo/compose": "workspace:*",
         "@anureo/protocol": "workspace:*",
         "@anureo/sdk": "workspace:*",
         "ajv": "8.20.0",
         "ws": "8.21.1",
+        "zod": "4.6.7",
       },
       "devDependencies": {
         "@anureo/conformance": "workspace:*",
