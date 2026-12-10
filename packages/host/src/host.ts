@@ -5,7 +5,7 @@ import { createSwarmWorkflowAuthoring, inspectSwarmDsl, loadSwarmDsl } from "./s
 import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
 import { publicSubagents, registerSubagent, inlineSubagentHistory, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
 import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { realpathSync } from "node:fs";
 import path from "node:path";
@@ -66,6 +66,8 @@ export interface HostOptions {
   allowComposeFiles?:(context:{projectId:string;ownerId:string;cwd:string})=>boolean|Promise<boolean>;
   /** Allow Swarm sessions to run revision-pinned declarative workspace workflows. */
   enableWorkflowDsl?:boolean;
+  /** Private state root for completed temporary Bees, scoped by project and owner. */
+  beePromotionDirectory?: string;
   can:(principal:Principal,projectId:string,minimum:Role)=>boolean|Promise<boolean>;
   applicationAuthorization?:boolean;
   maxNotificationEvents?:number;maxNotificationBytes?:number;
@@ -931,7 +933,9 @@ export class HarnessHost {
             workflowAuthoring:createSwarmWorkflowAuthoring(cwd),
           };
         }
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context));
+        const promotionRoot=this.options.beePromotionDirectory;
+        const beePromotion=promotionRoot?{directory:path.join(promotionRoot,createHash("sha256").update(JSON.stringify([record.projectId,record.ownerId])).digest("hex"))}:undefined;
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion);
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;

@@ -138,6 +138,8 @@ anureo --harness swarm:codex --sandbox read-only "@project/tester Review using t
 
 Explicit `@user/<id>` and `@project/<id>` selections fail if that origin is absent; they never fall back. `@<id>` prefers the project profile, then the user profile. `--verbose` prints all discovered profiles with scoped names and paths to stderr. Assignment events include the resolved `profileId`, `profileScope`, `profileSource` and `sourceFile` under `extensions.swarm`.
 
+Swarm also saves a fixed Bee when a temporary Bee finishes its assignments on a backend that supports completed-turn fork and resume. Use the same working directory, backend, and sandbox for another invocation, then start the prompt with the generated `@project/bee-…` ID to continue on the fork. Generated profiles and their native session bindings live under `~/.anureo/fixed-bee-sessions/`.
+
 ### Swarm model selection
 
 Swarm automatically discovers models for Codex, Claude, and Pi using the selected executable/configuration and working directory, then includes the normalized directory in main instructions. Discovery connections are released by their owner. Unsupported discovery (including ACP and Hermes) or a failed query leaves the catalog unavailable and preserves backend-default execution; `--verbose` reports query failures on stderr. Hidden models are omitted from the main catalog display. The main assistant may choose an exact model with `bee_create({ role, name, model })`; fixed bees use their profile model. `--model` continues to select the main model. See [Swarm model selection](../../packages/adapter/swarm/README.md#model-selection) for catalog policies and lifecycle behavior.

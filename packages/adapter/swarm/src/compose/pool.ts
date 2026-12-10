@@ -19,7 +19,7 @@ export interface ComposeBeeLease {
 
 export interface ComposePoolHost {
   createBee(spec: ComposeBeeSpec): Promise<string>
-  closeBee(beeId: string): Promise<void>
+  closeBee(beeId: string, completed?: boolean): Promise<void>
   /** Versioned signal touched on every bee create/close. */
   beeSlots: { current(): number; waitAfter(observed: number, timeoutMs: number, signal?: AbortSignal): Promise<'changed' | 'timeout'> }
 }
@@ -83,10 +83,10 @@ export class ComposePool {
   }
 
   /** Close idle bees; busy bees close through their lease release. */
-  async settle(): Promise<void> {
+  async settle(completed = false): Promise<void> {
     this.closed = true
     const idle = [...this.idle.values()].flat()
     this.idle.clear()
-    await Promise.allSettled(idle.map(beeId => this.host.closeBee(beeId)))
+    await Promise.allSettled(idle.map(beeId => this.host.closeBee(beeId, completed)))
   }
 }

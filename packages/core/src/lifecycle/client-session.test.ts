@@ -572,13 +572,13 @@ test('definite close rejection restores an active session',async()=>{
   finally{await f.client.dispose();}
 });
 
-/** Hold native close beyond the default wait but inside an explicit caller deadline. The surviving observer must receive the late receipt and cleanup; finally release the gate and client. */
-test('close honors a longer caller deadline than the default request timeout', async () => {
+/** Hold native close beyond the runtime default. A longer or unlimited caller wait receives the late receipt and cleanup. */
+test.each([1000, null])('close honors caller timeout %p over the runtime default', async (timeoutMs) => {
   const release = deferred<void>();
   const f = await fixture(async () => { await release.promise; return closeResult; }, { runtime: { requestTimeoutMs: 5 } });
   try {
     let settled = false;
-    const closing = f.session.close({ timeoutMs: 1000 });
+    const closing = f.session.close({ timeoutMs });
     void closing.then(() => { settled = true; }, () => { settled = true; });
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(settled).toBe(false);

@@ -37,6 +37,8 @@ Await `host.close()` to release runtime observations, subscriptions, and storage
 Closing an observation does not by itself prove that a shared native execution
 has stopped; interruption and recovery use the runtime's declared capabilities.
 
+Set `beePromotionDirectory` on the Host to enable fixed Bee creation when temporary Bees finish. Use a private, durable path. The Host scopes these records by project and owner before passing them to the Swarm adapter.
+
 ## WebSocket access
 
 `createScopedHostDispatcher(host)` adapts the Host to the scope-based JSON-RPC

@@ -3,7 +3,7 @@ import { HarnessSdkError, type BackendSession, type Session, type SessionEventSi
 import type { AhpRequestMap, AhpResultMap, Capabilities, SessionOpenParams, TurnCompletedEvent } from '@anureo/protocol'
 import { relayMainItems } from './events'
 import { executionError, releaseSession, SwarmExecution } from './execution'
-import type { BeeProfileRegistry, BeeProfileScope } from './profiles'
+import type { BeeProfileScope } from './profiles'
 import type { BeeManager } from './bee-manager'
 import type { ManagementBridgeLease } from './management-bridge'
 import { parseComposeDirective, type ComposeRunner } from './compose/runner'
@@ -28,7 +28,6 @@ export class SwarmSession implements BackendSession {
     private readonly main: Session,
     private readonly members: BeeManager,
     private readonly bridge: ManagementBridgeLease,
-    private readonly profiles: BeeProfileRegistry,
     private readonly onClosed: () => void,
     private readonly runner?: ComposeRunner,
   ) {
@@ -95,6 +94,7 @@ export class SwarmSession implements BackendSession {
     this.runner?.beginTurn(id)
     // Without a Compose runner, /compose and /workflow are ordinary prompts for the main agent.
     const directive = this.runner ? parseComposeDirective(text) : undefined
+    let completed = false
     try {
       if (directive === 'invalid') {
         return assignmentFailure('SWARM_INVALID_ARGUMENTS', 'Malformed Compose directive. Use /compose list, /compose run <id> [json] or /compose resume <id> <runId>')
@@ -107,27 +107,29 @@ export class SwarmSession implements BackendSession {
           await this.sink.emit({ type: 'item/started', payload: { item: { ...item, text: '' } } }, { turnId: id })
           await this.sink.emit({ type: 'item/completed', payload: { item } }, { turnId: id })
         }
+        completed = result.status === 'completed'
         return result
       }
       const mention = /^\s*@(?:(user|project)\/)?([a-z][a-z0-9-]{0,39})(?=\s|$)/.exec(text)
       const request = mention ? text.slice(mention[0].length).trim() : text
-      const registration = mention && this.profiles.resolve(mention[2], mention[1] as BeeProfileScope | undefined)
+      const registration = mention && await this.members.resolveProfile(mention[2], mention[1] as BeeProfileScope | undefined)
       const label = mention && `${mention[1] ? mention[1] + '/' : ''}${mention[2]}`
       if (mention && !registration) return assignmentFailure('SWARM_UNKNOWN_BEE', `Unknown fixed bee @${label}`)
       if (mention && !request) return assignmentFailure('SWARM_BEE_TASK_REQUIRED', `Provide a task after @${label}`)
       const result = await execution.submit(this.main, {
         input: mention ? `Delegate this request to fixed bee ${mention[2]}${registration?.source ? ` with profileScope=${registration.source.scope}` : ''} before answering.\n${request}` : input,
       }, relayMainItems(this.sink, id, this.bridge.config.name))
+      completed = result.status === 'completed'
       return result
     } finally {
-      await this.settle(id)
+      await this.settle(completed && !execution.stopped)
     }
   }
 
-  private async settle(id: string) {
+  private async settle(completed: boolean) {
     this.runner?.stopTurn()
     await this.members.settle()
-    const runsUnsettled = await this.runner?.settleTurn()
+    const runsUnsettled = await this.runner?.settleTurn(completed && !this.members.uncertain)
     if (runsUnsettled) this.members.uncertain = true
     if (this.members.uncertain) throw new HarnessSdkError('SWARM_MEMBER_OUTCOME_UNKNOWN', undefined, false, true)
   }

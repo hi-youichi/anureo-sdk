@@ -53,9 +53,9 @@ for (const version of lifecycleProfiles) {
     } finally { await f.client.dispose(); }
   });
 }
-/** Close observation while native execution remains active; assert its result rejects instead of reporting interruption, and release the process in finally. */
-test('native unsubscribe while active closes observation without inventing an interrupted result', async () => {
-  const f = await fixture();
+/** The owned process can close even when unsubscribe would never reply. Closing observation alone leaves active execution unconfirmed. */
+test('owned process closes without waiting for unsubscribe or inventing an interrupted result', async () => {
+  const f = await fixture('0.164.0', 'unsubscribe-no-reply');
   try {
     const turn = await f.session.submit({ input: 'first' });
     expect(await f.session.close()).toMatchObject({ executionStopped: 'unconfirmed' });

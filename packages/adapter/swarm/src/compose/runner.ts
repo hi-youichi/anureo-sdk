@@ -155,7 +155,7 @@ export class ComposeRunner {
     this.ended = new AbortController()
     this.pool ??= new ComposePool({
       createBee: spec => this.deps.members.createComposeBee(spec),
-      closeBee: beeId => this.deps.members.closeComposeBee(beeId),
+      closeBee: (beeId, completed) => this.deps.members.closeComposeBee(beeId, completed),
       beeSlots: this.deps.members.beeSlots,
     })
   }
@@ -170,7 +170,7 @@ export class ComposeRunner {
    * bounded by settleTimeoutMs: a step stuck on a member that never confirms its stop must not hold
    * the turn open. Returns true when runs were still unsettled at the deadline.
    */
-  async settleTurn(): Promise<boolean> {
+  async settleTurn(completed = false): Promise<boolean> {
     if (!this.pool && this.runs.size === 0) return false
     this.stopTurn()
     const runs = Promise.allSettled([...this.runs.values()].map(record => record.done)).then(() => false)
@@ -183,7 +183,7 @@ export class ComposeRunner {
     const pool = this.pool
     this.pool = undefined
     this.turnId = undefined
-    await pool?.settle()
+    await pool?.settle(completed && !timedOut)
     const terminal = [...this.runs.values()].filter(record => record.status !== 'running')
     for (const record of terminal.slice(0, Math.max(0, terminal.length - 64))) this.runs.delete(record.runId)
     return timedOut

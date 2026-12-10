@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
+import { BeePromotion } from '../src/bee-promotion'
 import { createClient, HarnessSdkError, type HarnessAdapter, type SessionMethod } from '@anureo/sdk'
 import { AHP_PROTOCOL_CONTRACT, type AhpRequestMap, type AhpResultMap, type Capabilities, type SessionOpenParams } from '@anureo/protocol'
 import { createSwarmAdapter, type BeeProfile, type BeeProfileReview } from '../src'
@@ -43,6 +45,7 @@ async function fixture(
   checkOpen?: (params: SessionOpenParams) => void | Promise<void>,
   atomicSteer = false,
   checkRelease?: (params: SessionOpenParams) => void,
+  histories = new Map<string, { prompt: string; turnId: string }[]>(),
 ) {
   const submitted: string[] = []
   const released: string[] = []
@@ -50,7 +53,7 @@ async function fixture(
   const capabilities: Capabilities = {
     input: { delivery: ['native'], ...(atomicSteer ? { steer: { target: 'turn' as const, atomicMatch: true as const } } : {}), interrupt: { targets: ['turn'], reportsPendingInputs: false } },
     turn: { inputModalities: ['text'], outputSchema },
-    session: supportsFork ? { fork: ['through'] } : undefined,
+    session: supportsFork ? { fork: ['through'], resume: true } : undefined,
   }
   let nextTurn = 0
   let interrupted = 0
@@ -63,7 +66,15 @@ async function fixture(
       if (params.fork) expect(released).not.toContain(params.fork.sourceSessionId)
       opened.push(params)
       await checkOpen?.(params)
-      const prior: string[] = []
+      const sourceTurns = params.fork && histories.get(params.fork.sourceSessionId)
+      const boundaryIndex = sourceTurns?.findIndex(turn => turn.turnId === params.fork?.boundary.turnId) ?? -1
+      if (params.fork && boundaryIndex < 0) throw new Error('Missing fork boundary')
+      const transcript = params.mode === 'resume'
+        ? histories.get(params.binding.sessionId)
+        : sourceTurns?.slice(0, boundaryIndex + 1) ?? []
+      if (!transcript) throw new Error('Missing resumed transcript')
+      histories.set(params.binding.sessionId, transcript)
+      const prior = transcript.map(turn => turn.prompt)
       let active: string | undefined
       return {
         binding: { ...params.binding, nativeRef: { provider: id, value: `native-${params.binding.sessionId}` } }, capabilities,
@@ -97,6 +108,7 @@ async function fixture(
           submitted.push(prompt)
           prior.push(prompt)
           const turnId = active = `backend-turn-${++nextTurn}`
+          transcript.push({ prompt, turnId })
           const scope = { turnId }
           await sink.emit({ type: 'turn/started', payload: { ...scope, nativeTurnId: `native-${turnId}` } })
           if (answer === 'hold') {
@@ -768,7 +780,7 @@ test('pending beforeDelegate reserves bee and concurrency; cancellation prevents
       return 'Answer'
     } finally { await mcp.client.close() }
   })
-  const client = await createClient({ adapter: createSwarmAdapter({ backend: backend.client, limits: { maxConcurrentTasks: 1 }, hookTimeoutMs: 50,
+  const client = await createClient({ adapter: createSwarmAdapter({ backend: backend.client, limits: { maxConcurrentTasks: 1 }, hookTimeoutMs: 2000,
     hooks: { async beforeDelegate(event, context) { expect(event.execution?.requestedModel).toBe('cancelled-model'); entered(); await gate; expect(context.signal.aborted).toBe(true) } },
   }), identity: { adapterId: 'swarm', runtimeConfigId: 'test' } })
   try {
@@ -1266,4 +1278,155 @@ test('legacy profileReview callbacks receive a deadline and cannot hang disposal
     expect(signal?.aborted).toBe(true)
     expect(errors).toContain('profileReview.onResult')
   } finally { await client.dispose(); await backend.client.dispose() }
+})
+
+
+const generatedProfile = JSON.stringify({
+  name: 'Test inspector', description: 'Verifies SDK behavior', instructions: 'Check each observable result.',
+})
+
+test('finishing a temporary Bee forks its last completed turn once and restores that history from a new SDK client', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'swarm-fixed-bees-'))
+  const histories = new Map<string, { prompt: string; turnId: string }[]>()
+  let fixedId = ''
+  let beeId = ''
+  let profileAttempts = 0
+  const mainReply = async (input: string, _schema: boolean, _prior: readonly string[], params: SessionOpenParams) => {
+    const bridge = await management(params)
+    try {
+      if (input === 'finish two assignments') {
+        const created = await bridge.call('bee_create', { role: 'reviewer', name: 'Reviewer' })
+        beeId = created.beeId
+        for (const label of ['first inspection', 'second inspection', 'failed follow-up']) {
+          const { taskId } = await bridge.call('bee_delegate', assignment(beeId, label))
+          await bridge.call('bee_wait', { taskId })
+        }
+        await expect(bridge.call('bee_finish', { beeId })).rejects.toThrow('SWARM_INVALID_BEE_PROMOTION')
+        expect((await bridge.call('bee_profiles')).profiles).toEqual([{ beeId, state: 'profile_pending' }])
+        const finished = await bridge.call('bee_finish', { beeId })
+        fixedId = finished.profileId
+        expect(await bridge.call('bee_finish', { beeId })).toEqual(finished)
+        expect((await bridge.call('bee_profiles')).profiles).toHaveLength(1)
+        return fixedId
+      }
+      expect(input).toContain('Delegate this request to fixed bee ' + fixedId)
+      const { beeId: resumedId } = await bridge.call('bee_create', { profileId: fixedId, profileScope: 'project' })
+      const { taskId } = await bridge.call('bee_delegate', assignment(resumedId, 'third inspection'))
+      const report = await bridge.call('bee_wait', { taskId })
+      return report.text
+    } finally { await bridge.client.close() }
+  }
+  const memberReply = async (input: string, _structured: boolean, prior: readonly string[], params: SessionOpenParams) => {
+    if (input.startsWith('Your temporary assignments are complete.')) {
+      expect(params.mode).toBe('resume')
+      expect(prior.some(entry => entry.includes('first inspection'))).toBe(true)
+      expect(prior.some(entry => entry.includes('second inspection'))).toBe(true)
+      expect(prior.some(entry => entry.includes('failed follow-up'))).toBe(false)
+      return profileAttempts++ === 0 ? '{}' : generatedProfile
+    }
+    if (input.includes('failed follow-up')) return 'fail'
+    if (input.includes('third inspection')) {
+      expect(params.mode).toBe('resume')
+      expect(params.instructions).toContain('Check each observable result.')
+      expect(prior.some(entry => entry.includes('first inspection'))).toBe(true)
+      expect(prior.some(entry => entry.includes('second inspection'))).toBe(true)
+      return 'resumed both assignments'
+    }
+    return 'inspection complete'
+  }
+  const run = async (input: string) => {
+    const main = await fixture(mainReply)
+    const member = await fixture(memberReply, false, 'reviewer-backend', undefined, true, false, undefined, false, undefined, histories)
+    const client = await createClient({
+      adapter: createSwarmAdapter({ backend: main.client, memberBackends: { reviewer: member.client }, beePromotion: { directory } }),
+      identity: { adapterId: 'swarm', runtimeConfigId: 'promotion' },
+    })
+    try {
+      const session = await client.sessions.create({ cwd })
+      const result = await (await session.submit({ input })).result()
+      if (result.status !== 'completed') throw new Error(JSON.stringify(result.error))
+      return { result, opened: member.opened }
+    } finally { await client.dispose(); await member.client.dispose(); await main.client.dispose() }
+  }
+  try {
+    const first = await run('finish two assignments')
+    expect(first.result.text).toBe(fixedId)
+    expect(first.opened.filter(params => params.mode === 'fork')).toHaveLength(1)
+    const fork = first.opened.find(params => params.mode === 'fork')!
+    const second = await run('@project/' + fixedId + ' continue the inspections')
+    expect(second.result.text).toBe('resumed both assignments')
+    expect(second.opened[0]).toMatchObject({ mode: 'resume', binding: { sessionId: fork.binding.sessionId } })
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('normal Compose pool settlement promotes a reused temporary Bee once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'swarm-compose-fixed-bees-'))
+  const backend = await fixture(async (input, _schema, prior) => {
+    if (input.startsWith('Your temporary assignments are complete.')) {
+      expect(prior.filter(entry => entry.includes('pooled step'))).toHaveLength(2)
+      return generatedProfile
+    }
+    return 'step result'
+  }, true, 'compose-backend', undefined, true)
+  const client = await createClient({
+    adapter: createSwarmAdapter({
+      backend: backend.client, beePromotion: { directory },
+      compose: { registrations: [{
+        id: 'promotion', description: 'Reuse one temporary Bee', revision: '1',
+        async run(_args, ctx) {
+          await ctx.beer('pooled step one')
+          return ctx.beer('pooled step two')
+        },
+      }] },
+    }),
+    identity: { adapterId: 'swarm', runtimeConfigId: 'compose-promotion' },
+  })
+  try {
+    const session = await client.sessions.create({ cwd })
+    const result = await (await session.submit({ input: '/compose run promotion' })).result()
+    expect(result.status).toBe('completed')
+    await client.dispose()
+    expect(backend.opened.filter(params => params.mode === 'fork')).toHaveLength(1)
+    expect(backend.submitted.filter(input => input.startsWith('Your temporary assignments are complete.'))).toHaveLength(1)
+  } finally {
+    await client.dispose()
+    await backend.client.dispose()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+
+test('a durable fixed Bee permits only one writer across SDK instances', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'swarm-fixed-bee-writer-'))
+  const directory = join(root, ...Array.from({ length: 5 }, () => 'nested-sdk-state-directory-for-windows'))
+  const native = await fixture(async () => 'done', false, 'writer-test', undefined, true)
+  const backend = { client: native.client, route: { kind: 'default' as const } }
+  try {
+    const source = await native.client.sessions.create({ cwd })
+    const turn = await source.submit({ input: 'first assignment' })
+    expect((await turn.result()).status).toBe('completed')
+    const params = native.opened[0]!
+    const first = new BeePromotion({ directory }, cwd, params, native.client.identity)
+    const second = new BeePromotion({ directory }, cwd, params, native.client.identity)
+    let captured: Parameters<BeePromotion['save']>[0] | undefined
+    await first.capture(randomUUID(), backend, source, { cwd }, { turnId: turn.id, relation: 'through' }, undefined, record => { captured = record })
+    await source.close()
+    const record = captured!
+    const writer = await first.resume(backend, record, { cwd })
+    try {
+      await expect(second.resume(backend, record, { cwd })).rejects.toMatchObject({ code: 'SWARM_FIXED_BEE_BUSY' })
+    } finally {
+      try { await writer.session.close() }
+      finally { writer.release() }
+    }
+    const resumed = await second.resume(backend, record, { cwd })
+    try { expect(resumed.session.reference.binding.nativeRef).toEqual(record.binding.nativeRef) }
+    finally {
+      try { await resumed.session.close() }
+      finally { resumed.release() }
+    }
+  } finally {
+    await native.client.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
 })

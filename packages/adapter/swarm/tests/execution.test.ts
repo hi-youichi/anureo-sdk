@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { Turn, type RequestOptions, type Session, type TurnResult } from '@anureo/sdk'
-import { SwarmExecution } from '../src/execution'
+import { releaseSession, SwarmExecution } from '../src/execution'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -35,6 +35,25 @@ function fixture() {
   const session = { async submit() { return turn } } as unknown as Session
   return { session, turn, terminal, waiting, get interrupts() { return interrupts } }
 }
+
+test('member release waits for close without an SDK deadline', async () => {
+  const closed = deferred<void>()
+  const calls: string[] = []
+  const session = {
+    async close(wait: RequestOptions) {
+      expect(wait.timeoutMs).toBeNull()
+      calls.push('close')
+      await closed.promise
+    },
+    async dispose() { calls.push('dispose') },
+  } as unknown as Session
+
+  const releasing = releaseSession(session)
+  expect(calls).toEqual(['close'])
+  closed.resolve()
+  await releasing
+  expect(calls).toEqual(['close', 'dispose'])
+})
 
 test('default execution survives the former five-minute deadline and completes normally', async () => {
   const backend = fixture()
