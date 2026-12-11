@@ -51,3 +51,41 @@ test('a turn without agent text publishes no final message', async () => {
   await mapper.complete()
   expect(events.some((event) => event.type === 'item/completed' && event.payload.item.type === 'agentMessage')).toBe(false)
 })
+
+test('anonymous ACP text keeps its position around tool calls', async () => {
+  const { events, mapper } = createMapper()
+  const message = (text: string) => mapper.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  const thought = (text: string) => mapper.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
+  const tool = (toolCallId: string) => mapper.update({ sessionUpdate: 'tool_call', toolCallId, kind: 'execute', title: toolCallId })
+
+  await thought('First thought')
+  await message('I will check.')
+  await tool('first')
+  await tool('second')
+  await thought('Next thought')
+  await message('Progress')
+  // Late updates to an existing tool do not break the current message.
+  await mapper.update({ sessionUpdate: 'tool_call_update', toolCallId: 'first', status: 'completed' })
+  await message(' update')
+  await tool('third')
+  await message('Done.')
+  await mapper.complete()
+
+  const completed = new Map(events.flatMap(event => event.type === 'item/completed' ? [[event.payload.item.id, event.payload.item]] : []))
+  const timeline = events.flatMap(event => {
+    if (event.type !== 'item/started') return []
+    const item = completed.get(event.payload.item.id)
+    if (item?.type === 'agentMessage') return [[item.phase, item.text]]
+    if (item?.type === 'reasoning') return [[item.type, item.text]]
+    if (item?.type === 'toolCall') return [[item.type, item.id]]
+    return []
+  })
+  expect(timeline).toEqual([
+    ['reasoning', 'First thought'], ['commentary', 'I will check.'],
+    ['toolCall', 'first'], ['toolCall', 'second'],
+    ['reasoning', 'Next thought'], ['commentary', 'Progress update'],
+    ['toolCall', 'third'], ['final', 'Done.'],
+  ])
+  expect(events.findIndex(event => event.type === 'item/completed' && event.payload.item.type === 'reasoning'))
+    .toBeLessThan(events.findIndex(event => event.type === 'item/started' && event.payload.item.id === 'first'))
+})

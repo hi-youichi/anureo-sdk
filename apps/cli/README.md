@@ -6,7 +6,7 @@ Command-line runner for the Anureo SDK. Run a single turn against Codex, Claude,
 
 ## Usage
 
-Requires Bun ≥ 1.4.2 plus the selected harness: the Codex (`codex`), Claude Code (`claude`) or Hermes (`hermes`) CLI installed and authenticated; Pi runs in-process with its own credentials; ACP needs any ACP-speaking executable, passed via `--command`.
+Requires Bun ≥ 1.4.2 plus the selected harness: the Codex (`codex`), Claude Code (`claude`) or Hermes (`hermes`) CLI installed and authenticated; Pi runs in-process with its own credentials; ACP needs any ACP-speaking executable, passed via `--command`; Grok Build (`grok`) needs the `grok` CLI plus `grok login` or `XAI_API_KEY`.
 
 ```bash
 # Stream one turn's events as JSONL (default)
@@ -34,7 +34,7 @@ anureo --harness swarm:codex --sandbox read-only "Use a team to check whether Ar
 ```
 anureo [options] [prompt]          # prompt omitted or "-" reads stdin
 
-  --harness <codex|claude|hermes|pi|acp|swarm|swarm:<name>>
+  --harness <codex|claude|hermes|pi|acp|grok|swarm|swarm:<name>>
                                    Required; selects the adapter and client identity
   --command <exe>                  Harness executable override; required for acp
   --args <json>                    Extra harness args as a JSON array (e.g. '["agent.mjs"]')
@@ -66,7 +66,8 @@ There are no config files, no daemon, no interactive mode, and no passthrough es
 | `hermes` | the Hermes CLI over its native RPC | `--command` overrides the executable |
 | `pi` | the Pi agent in-process (`@earendil-works/pi-coding-agent`) | no process isolation: runs with this process's credentials and file rights |
 | `acp` | any ACP-speaking agent over stdio | `--command` required; script agents and Windows `.cmd` shims pass the interpreter plus entry script: `--command node --args '["agent.mjs"]'` |
-| `swarm:<name>` | [Swarm adapter](../../packages/adapter/swarm/README.md) with one Client for the named backend | Choose `codex`, `claude`, `hermes`, `pi`, or `acp`. `swarm` is shorthand for `swarm:codex`. `--command` and `--args` follow the selected backend's rules. |
+| `grok` | Grok Build over ACP (`grok --no-auto-update agent --no-leader stdio`) | `--command` overrides the executable; `--args` adds agent flags before the `stdio` mode. Standard ACP features only |
+| `swarm:<name>` | [Swarm adapter](../../packages/adapter/swarm/README.md) with one Client for the named backend | Choose `codex`, `claude`, `hermes`, `pi`, `acp`, or `grok`. `swarm` is shorthand for `swarm:codex`. `--command` and `--args` follow the selected backend's rules. |
 
 The `ahp` protocol adapter (WebSocket, host-to-host) is intentionally not exposed: it is an embedding transport for SDK hosts, not a local harness.
 
@@ -114,18 +115,16 @@ for legacy aliases and recovery behavior.
 
 ### Fixed Swarm bees
 
-Store reusable bee profiles as UTF-8 JSON files in `~/.anureo/bees/` or `<project>/.anureo/bees/`. Swarm starts at the CLI working directory (`--cd`, if supplied) and uses the nearest ancestor marked by a `.git` directory or file. In a plain directory it uses the working directory itself.
+Store reusable bee profiles as UTF-8 YAML files (`<id>.yaml`) in `~/.anureo/bees/` or `<project>/.anureo/bees/`. Swarm starts at the CLI working directory (`--cd`, if supplied) and uses the nearest ancestor marked by a `.git` directory or file. In a plain directory it uses the working directory itself.
 
 When asked to create a reusable profile, the main assistant saves general methods reusable across projects in the user directory, and repository-specific architecture, conventions, commands or domain rules in the project directory. It honors an explicit destination, keeps project details out of user profiles, and prefers project scope when cross-project reuse is uncertain. The CLI supplies both absolute storage directories even before they exist. The main assistant performs authorized file writes itself; `bee_create` only creates an instance from a loaded profile. New or changed files are loaded by the next CLI invocation.
 
-Save this example as `.anureo/bees/tester.json`:
+Save this example as `.anureo/bees/tester.yaml`:
 
-```json
-{
-  "name": "Test engineer",
-  "description": "Reviews regression tests and edge cases",
-  "instructions": "List missing assertions and suggest reproducible test cases."
-}
+```yaml
+name: Test engineer
+description: Reviews regression tests and edge cases
+instructions: List missing assertions and suggest reproducible test cases.
 ```
 
 The filename provides the profile ID. Both origins remain available when IDs match. Without an explicit scope, the project profile takes precedence over the entire user profile; fields are not merged. Set `model` to a model on the selected backend and optionally `effort` to a supported effort ID, or omit them for backend defaults. Fixed bees cannot override these settings at creation. Swarm can select profiles automatically or accept an explicit assignment at the start of the prompt:

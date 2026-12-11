@@ -65,8 +65,8 @@ For example, register both origins on your initialized backend Client:
 const adapter = createSwarmAdapter({
   backend,
   profileEntries: [
-    { profile: userTester, source: { scope: 'user', namespace: '/home/me/.anureo/bees' }, sourceFile: '/home/me/.anureo/bees/tester.json' },
-    { profile: projectTester, source: { scope: 'project', namespace: '/repo/.anureo/bees' }, sourceFile: '/repo/.anureo/bees/tester.json' },
+    { profile: userTester, source: { scope: 'user', namespace: '/home/me/.anureo/bees' }, sourceFile: '/home/me/.anureo/bees/tester.yaml' },
+    { profile: projectTester, source: { scope: 'project', namespace: '/repo/.anureo/bees' }, sourceFile: '/repo/.anureo/bees/tester.yaml' },
   ],
 })
 // Both profiles may have id: 'tester'. @tester defaults to projectTester;
@@ -201,9 +201,11 @@ const adapter = createSwarmAdapter({
 })
 ```
 
-`ctx.client` is a swarm façade client: `beer(prompt, { ...options, client: ctx.client })` — and plain `agent(prompt, { client: ctx.client })` — execute each call as one bee task of the outer turn instead of an isolated session. Bees pool per `(backend route, model, instructions)`; identical keys reuse one bee and its member session across steps of the same turn. `beer()` without a swarm client degrades to `agent()`, and bee-only options (`role`, `name`, `context`, `constraints`, `expectedOutput`) on a non-swarm client fail with `SWARM_OPTION_REQUIRES_SWARM` instead of being ignored. Structured output is advertised optimistically (set `compose.outputSchema: false` to disable) and passes the prepared schema to the member turn.
+`ctx.client` is a swarm façade client: `beer(prompt, { ...options, client: ctx.client })` — and plain `agent(prompt, { client: ctx.client })` — execute each call as one bee task of the outer turn instead of an isolated session. Bees pool per `(backend route, model, instructions)`; identical keys reuse one bee and its member session across steps of the same turn. `beer()` without a swarm client degrades to `agent()`, and bee-only options (`role`, `name`, `profileId`, `profileScope`, `context`, `constraints`, `expectedOutput`) on a non-swarm client fail with `SWARM_OPTION_REQUIRES_SWARM` instead of being ignored. Structured output is advertised optimistically (set `compose.outputSchema: false` to disable) and passes the prepared schema to the member turn.
 
 The Host can enable file execution for a trusted session workspace with `allowComposeFiles`. The main agent can save a module in `.anureo/compose/` and immediately call `compose_run({ path: ".anureo/compose/review.ts", args })`. The module runs with the Host process permissions. Authors can call `ctx.beer(prompt, options)` without installing an SDK package in the workspace.
+
+To run a step on a fixed Bee, pass `profileId` (and optionally `profileScope: 'user' | 'project'`) to `beer()` or `ctx.beer()`. The step then uses an instance of that profile, resolved with the same precedence as `bee_create`: its instructions, model, effort, backend route, display name, evolution pin and profile review all apply, and task reports carry `profileId`. Steps with the same profile and scope reuse one bee, and its member session, within the turn; concurrent steps get separate instances up to the `maxBees` ceiling. A profile step cannot also set `role`, `name`, `model` or `instructions`, and an unknown profile fails the step with `SWARM_INVALID_PROFILE`. Journal replay identity includes the profile ID and scope but not its content, so bump the registration `revision` after changing a profile's instructions if a resumed run must not reuse earlier results. Pooled fixed bees are closed when the turn ends and are not promoted again.
 
 Host applications and both MCP surfaces share one runner per session.
 
@@ -230,7 +232,7 @@ and `args`. The loader verifies the requested revision and returns the graph
 and its runner. The Compose item carries that graph, node states and a bounded
 result under `extensions.swarm.compose.workflow`. Bee items carry
 `extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
-turn and do not use the Compose journal.
+turn and do not use the Compose journal. The loader's runner receives `clientForNode(nodeId, { profile })`; a host binds an agent node to a fixed Bee by passing `profile` there (the built-in `respond` and `reviewDocument` actions expose it as an optional `profile` input of type `BeeProfile`).
 
 Set `workflowAuthoring` to let the main agent design a workflow in the current
 turn. It supplies the action catalog and compiler. The MCP tools

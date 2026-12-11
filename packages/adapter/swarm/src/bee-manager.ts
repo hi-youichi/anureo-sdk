@@ -132,15 +132,15 @@ export class BeeManager {
       const turnId = this.turnId
       const id = args.profileId === undefined ? undefined : text('profileId')
       const scope = args.profileScope as BeeProfileScope | undefined
-      const promoted = id && scope !== 'user' && this.promotion ? await this.promotion.forProfile(id) : undefined
-      const registration = id === undefined ? undefined : await this.resolveProfile(id, scope, promoted)
+      const fixed = id === undefined ? undefined : await this.lookupProfile(id, scope)
       if (this.closed || !this.accepting || this.turnId !== turnId) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
       if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
+      const registration = fixed?.registration
       const profile = registration?.profile
       if (args.profileId !== undefined && (!profile || args.role !== undefined || args.name !== undefined || args.model !== undefined)) throw new HarnessSdkError('SWARM_INVALID_PROFILE')
       const role = profile?.id ?? text('role')
       if (!isBeeId(role)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'role must be a lowercase slug matching ^[a-z][a-z0-9-]{0,39}$')
-      const continued = promoted?.profile && registration?.source?.namespace === this.promotion?.directory ? promoted : undefined
+      const continued = fixed?.continued
       const backend = continued ? this.promotionBackend(continued) : this.backendFor(role)
       const requestedModel = profile ? profile.model : selectTemporaryModel(args.model, backend)
       const requestedEffort = selectEffort(profile ? profile.effort : args.effort, requestedModel, backend)
@@ -219,9 +219,22 @@ export class BeeManager {
   /** Programmatic workflow paths; admission budgets are owned by the Compose runner. */
   get beeSlots() { return this.beeChanges }
 
-  async createComposeBee(spec: { role: string; name: string; model?: string; instructions?: string }): Promise<string> {
+  /** Resolve a fixed profile as bee_create does: scoped lookup plus any promoted continuation. */
+  private async lookupProfile(id: string, scope: BeeProfileScope | undefined) {
+    const promoted = scope !== 'user' && this.promotion ? await this.promotion.forProfile(id) : undefined
+    const registration = await this.resolveProfile(id, scope, promoted)
+    const continued = promoted?.profile && registration?.source?.namespace === this.promotion?.directory ? promoted : undefined
+    return { registration, continued }
+  }
+
+  /** A Compose step bee: temporary by default, or an instance of a fixed profile when `spec.profile` is set. */
+  async createComposeBee(spec: { role: string; name: string; model?: string; instructions?: string; profile?: { id: string; scope?: BeeProfileScope } }): Promise<string> {
     if (this.closed) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
     if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
+    if (spec.profile) {
+      if (spec.model !== undefined || spec.instructions !== undefined) throw new HarnessSdkError('SWARM_INVALID_PROFILE')
+      return this.createProfileComposeBee(spec.profile.id, spec.profile.scope)
+    }
     if (!isBeeId(spec.role)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'role must be a lowercase slug matching ^[a-z][a-z0-9-]{0,39}$')
     if (typeof spec.name !== 'string' || !spec.name.trim() || spec.name.length > 512) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'name must be a nonempty string of at most 512 characters')
     if (spec.instructions !== undefined && (typeof spec.instructions !== 'string' || spec.instructions.length > 64000)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'instructions must be a string of at most 64000 characters')
@@ -234,10 +247,26 @@ export class BeeManager {
     return bee.id
   }
 
+  private async createProfileComposeBee(id: string, scope: BeeProfileScope | undefined): Promise<string> {
+    if (!isBeeId(id)) throw new HarnessSdkError('SWARM_INVALID_PROFILE')
+    const { registration, continued } = await this.lookupProfile(id, scope)
+    const profile = registration?.profile
+    if (!profile) throw new HarnessSdkError('SWARM_INVALID_PROFILE')
+    if (this.closed) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
+    if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
+    const backend = continued ? this.promotionBackend(continued) : this.backendFor(profile.id)
+    const requestedEffort = selectEffort(profile.effort, profile.model, backend)
+    const bee: Bee = { id: randomUUID(), role: profile.id, name: profile.name, backend, requestedModel: profile.model, selection: executionSelection(backend, profile.model, true, undefined, requestedEffort), profile, profileSource: registration.source, sourceFile: registration.sourceFile, promoted: continued }
+    this.bees.set(bee.id, bee)
+    this.beeChanges.touch()
+    await this.attachServer(bee)
+    return bee.id
+  }
+
   async closeComposeBee(beeId: string, completed = false): Promise<void> {
     const bee = this.bees.get(beeId)
     if (!bee || bee.busy || bee.closing) return
-    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !this.closed) {
+    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !bee.profile && !this.closed) {
       try {
         const record = await this.captureBee(bee)
         if (record) void this.promotion.complete(bee.backend, record).catch(cause => this.hooks.error('beePromotion', cause))

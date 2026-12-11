@@ -3,7 +3,7 @@ export { beer, type BeerOptions } from './beer'
 export { runSwarmWorkflow, resumeSwarmWorkflow, listSwarmWorkflows } from './host'
 export { runSwarmCompose, resumeSwarmCompose, listSwarmCompose } from './host'
 export { parseSwarmComposeRegistration } from './types'
-export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext } from './types'
+export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext, ComposeProfileRef } from './types'
 export { parseSwarmComposeRegistration as parseSwarmWorkflowRegistration } from './types'
 export type {
   SwarmComposeRegistration as SwarmWorkflowRegistration, SwarmComposeOptions as SwarmWorkflowOptions,

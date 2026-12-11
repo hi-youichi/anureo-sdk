@@ -19,6 +19,14 @@ export interface BeerOptions<S extends z.ZodObject = z.ZodObject> {
   role?: string
   /** Display name for the step bee. */
   name?: string
+  /**
+   * Run the step on a fixed Bee profile (its instructions, model and effort) instead of a temporary bee.
+   * Steps with the same profile reuse one bee within the turn. Cannot be combined with role, name,
+   * model or instructions.
+   */
+  profileId?: string
+  /** Profile scope; omitted uses the default project-then-user precedence. */
+  profileScope?: 'user' | 'project'
   context?: string
   constraints?: string
   expectedOutput?: string
@@ -33,7 +41,7 @@ export function bindComposeBee(client: Client, cwd: string): SwarmComposeRunCont
   return invoke
 }
 
-const BEER_ONLY_FIELDS = ['role', 'name', 'context', 'constraints', 'expectedOutput'] as const
+const BEER_ONLY_FIELDS = ['role', 'name', 'profileId', 'profileScope', 'context', 'constraints', 'expectedOutput'] as const
 
 export function beer(prompt: string, options: BeerOptions<never> & { schema?: undefined }): Promise<string | null>
 export function beer<S extends z.ZodObject>(prompt: string, options: BeerOptions<S> & { schema: S }): Promise<z.output<S> | null>
@@ -49,6 +57,10 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
     return agent(prompt, options)
   }
   if (options.permissionMode !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'permissionMode is owned by the swarm session')
+  if (options.profileScope !== undefined && options.profileId === undefined) throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'profileScope requires profileId')
+  if (options.profileId !== undefined && (options.role !== undefined || options.name !== undefined || options.model !== undefined || options.instructions !== undefined)) {
+    throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'profileId cannot be combined with role, name, model or instructions')
+  }
   const output = options.schema === undefined ? undefined : prepareOutputSchema(options.schema)
   if (output && !delegate.outputSchemaAdvertised) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'Swarm Compose did not advertise structured output')
   const canonical: JsonValue = {
@@ -62,12 +74,15 @@ export async function beer(prompt: string, options: BeerOptions): Promise<string
     context: options.context ?? null,
     constraints: options.constraints ?? null,
     expectedOutput: options.expectedOutput ?? null,
+    // Added only when set so journals of steps without a profile keep their identity.
+    ...(options.profileId !== undefined ? { profileId: options.profileId, profileScope: options.profileScope ?? null } : {}),
   }
   const call = { prompt, canonical, droppedCode: 'BEER_DROPPED', failureCode: 'BEER_FAILED' }
   const step: ComposeStep = {
     prompt,
     ...(options.role !== undefined ? { role: options.role } : {}),
     ...(options.name !== undefined ? { name: options.name } : {}),
+    ...(options.profileId !== undefined ? { profile: { id: options.profileId, ...(options.profileScope !== undefined ? { scope: options.profileScope } : {}) } } : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
     ...(options.instructions !== undefined ? { instructions: options.instructions } : {}),
     ...(options.context !== undefined ? { context: options.context } : {}),

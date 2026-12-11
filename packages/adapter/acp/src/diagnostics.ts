@@ -93,6 +93,7 @@ const TOTAL_CODE_UNIT_LIMIT = 32 * 1024;
 const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@'],
   [/\b(sk-[A-Za-z0-9_-]{8,})/g, 'sk-[redacted]'],
+  [/\b(xai-[A-Za-z0-9_-]{8,})/g, 'xai-[redacted]'],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]'],
   [/\b((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)\S+/gi, '$1[redacted]'],
 ];

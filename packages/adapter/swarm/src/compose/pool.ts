@@ -3,11 +3,19 @@ import { createHash } from 'node:crypto'
 import { HarnessSdkError, sdkError } from '@anureo/sdk'
 import type { MemberBackend } from '../models'
 
+/** Fixed Bee profile requested by a step; `scope` omitted uses default precedence. */
+export interface ComposeProfileRef {
+  id: string
+  scope?: 'user' | 'project'
+}
+
 export interface ComposeBeeSpec {
   role: string
   name: string
   model?: string
   instructions?: string
+  /** Run the step on an instance of this fixed profile instead of a temporary bee. */
+  profile?: ComposeProfileRef
 }
 
 export interface ComposeBeeLease {
@@ -24,14 +32,16 @@ export interface ComposePoolHost {
   beeSlots: { current(): number; waitAfter(observed: number, timeoutMs: number, signal?: AbortSignal): Promise<'changed' | 'timeout'> }
 }
 
-/** Stable pool identity: backend route, requested model, and step instructions. */
-export function poolKeyFor(backend: MemberBackend, model: string | undefined, instructions: string | undefined): string {
+/** Stable pool identity: backend route, requested model, step instructions, and any fixed profile. */
+export function poolKeyFor(backend: MemberBackend, model: string | undefined, instructions: string | undefined, profile?: ComposeProfileRef): string {
   const identity = 'client' in backend && backend.client ? backend.client.identity : undefined
   return createHash('sha256').update(JSON.stringify([
     backend.route,
     identity ? [identity.adapterId, identity.runtimeConfigId] : null,
     model ?? null,
     instructions ?? null,
+    // Appended only for profile steps so existing temporary-bee keys keep their hash.
+    ...(profile ? [['profile', profile.scope ?? null, profile.id]] : []),
   ])).digest('hex')
 }
 

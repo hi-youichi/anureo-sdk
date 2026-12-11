@@ -217,3 +217,108 @@ test('cancellation inside a listener prevents handoff and keeps sequence order f
   expect(called).toEqual([])
   expect(seq).toEqual([1, 2, 3, 4])
 })
+
+const numberTypeHost = (log: string[] = []) => numberHost([
+  code('read', () => { log.push('read'); return { value: 1 } }),
+  code('double', ({ value }) => { log.push('double'); return { value: Number(value) * 2 } }, [input]),
+  code('add', ({ left, right }) => ({ value: Number(left) + Number(right) }), [{ ...input, id: 'left' }, { ...input, id: 'right' }]),
+])
+
+function compileModules(files: Record<string, string>, root: string, host: WorkflowHost) {
+  return compileWorkflow(files[root]!, host.catalog, {
+    id: root,
+    resolveImport: (specifier, importer) => {
+      const id = specifier.replace(/^\.\//, '')
+      return id in files ? { id, source: files[id]! } : undefined
+    },
+  })
+}
+
+test('imports a workflow as a call and expands it into prefixed nodes', async () => {
+  const log: string[] = []
+  const host = numberTypeHost(log)
+  const files = {
+    'main.workflow': `import "./twice.workflow"
+      workflow main(n: Number): Number {
+        step a = workflow twice(n: n)
+        step b = workflow twice
+        step sum = code add
+        step one = code read
+        one.value -> b.n
+        a.result -> sum.left
+        b.result -> sum.right
+        return sum.value
+      }`,
+    'twice.workflow': `workflow twice(n: Number): Number {
+      step first = code double(value: n)
+      step second = code double
+      first.value -> second.value
+      return second.value
+    }`,
+  }
+  const result = compileModules(files, 'main.workflow', host)
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+  const { plan } = result.workflow
+  expect(plan.nodes.map(node => node.id)).toEqual(['a.first', 'a.second', 'b.first', 'b.second', 'sum', 'one'])
+  // Inlined nodes point at the call that created them, not at the imported file.
+  const call = plan.nodes[0]!.span
+  expect(files['main.workflow'].slice(call.start, call.end)).toBe('step a = workflow twice(n: n)')
+  expect(plan.result.from).toEqual({ node: 'sum', port: 'value' })
+
+  const run = runWorkflow(result.workflow, { n: 5 }, host, { maxConcurrency: 4 })
+  // a: 5 * 4 = 20; b: 1 * 4 = 4
+  expect(await run.result).toEqual({ status: 'succeeded', value: 24 })
+  expect(run.readNodeOutputs('a.second')).toEqual({ value: 20 })
+  expect(run.readNodeOutputs('b.second')).toEqual({ value: 4 })
+})
+
+test('supports a literal argument, nested imports and a call result as the workflow result', async () => {
+  const host = numberTypeHost()
+  const files = {
+    'main.workflow': 'import "./outer.workflow"\nworkflow main(): Number { step o = workflow outer(n: 3) return o.result }',
+    'outer.workflow': 'import "./inner.workflow"\nworkflow outer(n: Number): Number { step i = workflow inner(n: n) return i.result }',
+    'inner.workflow': 'workflow inner(n: Number): Number { step d = code double(value: n) return d.value }',
+  }
+  const result = compileModules(files, 'main.workflow', host)
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+  expect(result.workflow.plan.nodes.map(node => node.id)).toEqual(['o.i.d'])
+  expect(result.workflow.plan.result.from).toEqual({ node: 'o.i.d', port: 'value' })
+  expect(await runWorkflow(result.workflow, {}, host, { maxConcurrency: 1 }).result).toEqual({ status: 'succeeded', value: 6 })
+})
+
+test('reports import problems at the import and call, and attributes errors to the imported module', () => {
+  const host = numberTypeHost()
+  const lib = 'workflow lib(n: Number): Number { step d = code double(value: n) return d.value }'
+  for (const [files, expected, excerpt, module] of [
+    [{ 'main.workflow': 'import "./missing.workflow" workflow main(): Number { step a = code read return a.value }' }, 'DSL_IMPORT_NOT_FOUND', 'import "./missing.workflow"', undefined],
+    [{ 'main.workflow': 'import "./a.workflow" import "./a.workflow" workflow main(): Number { step a = code read return a.value }', 'a.workflow': lib }, 'DSL_DUPLICATE_IMPORT', 'import "./a.workflow"', undefined],
+    [{ 'main.workflow': 'import "./lib.workflow" workflow lib(): Number { step a = code read return a.value }', 'lib.workflow': lib }, 'DSL_DUPLICATE_IMPORT', 'import "./lib.workflow"', undefined],
+    [{ 'main.workflow': 'import "./a.workflow" workflow main(): Number { step a = code read return a.value }', 'a.workflow': 'import "./main.workflow"\nworkflow a(): Number { step a = code read return a.value }' }, 'DSL_IMPORT_CYCLE', 'import "./main.workflow"', 'a.workflow'],
+    [{ 'main.workflow': 'workflow main(): Number { step c = workflow lib(n: 1) return c.result }' }, 'DSL_UNKNOWN_WORKFLOW', 'lib', undefined],
+    [{ 'main.workflow': 'import "./lib.workflow" workflow main(): Number { step c = workflow lib return c.result }', 'lib.workflow': lib }, 'DSL_REQUIRED_INPUT', 'c', undefined],
+    [{ 'main.workflow': 'import "./lib.workflow" workflow main(): Number { step c = workflow lib(n: "x") return c.result }', 'lib.workflow': lib }, 'DSL_INVALID_LITERAL_TYPE', '"x"', undefined],
+    [{ 'main.workflow': 'import "./lib.workflow" workflow main(): Number { step c = workflow lib(n: 1) return c.value }', 'lib.workflow': lib }, 'DSL_UNKNOWN_PORT', 'value', undefined],
+    [{ 'main.workflow': 'import "./bad.workflow" workflow main(): Number { step a = code read return a.value }', 'bad.workflow': 'workflow bad(): Number { step a = code missing return a.value }' }, 'DSL_UNKNOWN_ACTION', 'missing', 'bad.workflow'],
+    [{ 'main.workflow': 'import "./lib.workflow" workflow main(): Number { step c = workflow lib(n: 1) step a = code double c.result -> a.value a.value -> c.n return a.value }', 'lib.workflow': lib }, 'DSL_DUPLICATE_BINDING', 'a.value -> c.n', undefined],
+  ] as const) {
+    const result = compileModules(files as Record<string, string>, 'main.workflow', host)
+    if (result.ok) throw new Error(`Expected ${expected}`)
+    const diagnostic = result.diagnostics[0]!
+    const text = files[(diagnostic.module ?? 'main.workflow') as keyof typeof files] as string
+    expect(diagnostic.code).toBe(expected)
+    expect(diagnostic.module).toBe(module)
+    expect(text.slice(diagnostic.span.start, diagnostic.span.end)).toBe(excerpt)
+  }
+})
+
+test('detects a cycle that runs through an imported workflow and rejects imports without a resolver', () => {
+  const host = numberTypeHost()
+  const lib = 'workflow lib(n: Number): Number { step d = code double(value: n) return d.value }'
+  const cycle = compileModules({
+    'main.workflow': 'import "./lib.workflow" workflow main(): Number { step c = workflow lib step a = code double c.result -> a.value a.value -> c.n return a.value }',
+    'lib.workflow': lib,
+  }, 'main.workflow', host)
+  expect(cycle.ok ? undefined : cycle.diagnostics[0]!.code).toBe('DSL_CYCLE')
+  const unavailable = compileWorkflow(`import "./lib.workflow" ${lib.replace('lib', 'main')}`, host.catalog)
+  expect(unavailable.ok ? undefined : unavailable.diagnostics[0]!.code).toBe('DSL_IMPORT_UNAVAILABLE')
+})

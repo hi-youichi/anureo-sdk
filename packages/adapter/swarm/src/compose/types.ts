@@ -5,6 +5,9 @@ import type { DslCatalog, WorkflowPlan, WorkflowRun } from '@anureo/compose/dsl'
 import type { z } from 'zod'
 import { isBeeId } from '../profiles'
 import type { BeerOptions } from './beer'
+import type { ComposeProfileRef } from './pool'
+
+export type { ComposeProfileRef }
 
 export type ComposeBeeOptions<S extends z.ZodObject = z.ZodObject> = Omit<BeerOptions<S>, 'client' | 'cwd' | 'permissionMode'>
 
@@ -57,7 +60,8 @@ export type SwarmWorkflowGraph = {
 
 export interface SwarmDslWorkflow {
   graph: SwarmWorkflowGraph
-  run(args: unknown, clientForNode: (nodeId: string) => Client): WorkflowRun
+  /** `options.profile` binds the node's façade client to a fixed Bee profile. */
+  run(args: unknown, clientForNode: (nodeId: string, options?: { profile?: ComposeProfileRef }) => Client): WorkflowRun
 }
 
 export interface SwarmWorkflowAuthoring {

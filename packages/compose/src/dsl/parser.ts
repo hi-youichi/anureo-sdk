@@ -7,7 +7,9 @@ type Name = SourceSpan & { text: string }
 type Endpoint = { node: Name; port: Name }
 type BindingValue = { name: Name } | { literal: JsonValue; span: SourceSpan }
 type Binding = { port: Name; value: BindingValue; span: SourceSpan }
-type Step = { id: Name; kind: ActionKind; action: Name; bindings: Binding[]; span: SourceSpan }
+type StepKind = ActionKind | 'workflow'
+type Step = { id: Name; kind: StepKind; action: Name; bindings: Binding[]; span: SourceSpan }
+type Import = { specifier: string; span: SourceSpan }
 type Edge = { from: Endpoint; to: Endpoint; span: SourceSpan }
 
 // Preserve UTF-16 offsets while skipping trivia. JSON quoting is checked when parsing a literal.
@@ -115,6 +117,13 @@ export function parse(source: string) {
     return { port, value: { literal: value, span: { start, end: lastEnd } }, span: { start: port.start, end: lastEnd } }
   }
 
+  const imports: Import[] = []
+  while (at('import')) {
+    const first = take()
+    const specifier = token
+    imports.push({ specifier: jsonString(specifier), span: span(first, specifier) })
+    take()
+  }
   expect('workflow')
   const id = name()
   expect('(')
@@ -141,7 +150,9 @@ export function parse(source: string) {
     const stepId = name()
     expect('=')
     const kind = token.text
-    if (kind !== 'code' && kind !== 'agent') report('DSL_EXPECTED_ACTION', "Expected 'code' or 'agent'.", token)
+    if (kind !== 'code' && kind !== 'agent' && kind !== 'workflow') {
+      report('DSL_EXPECTED_ACTION', "Expected 'code', 'agent' or 'workflow'.", token)
+    }
     take()
     const action = name()
     let bindings: Binding[] = []
@@ -157,5 +168,5 @@ export function parse(source: string) {
   const result = endpoint()
   expect('}')
   if (token.kind !== 'end') report('DSL_EXPECTED_EOF', 'Expected the end of the workflow file.', token)
-  return { id, inputs, output, steps, edges, result }
+  return { imports, id, inputs, output, steps, edges, result }
 }

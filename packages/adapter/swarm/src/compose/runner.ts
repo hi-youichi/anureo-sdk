@@ -12,7 +12,7 @@ import type { BeeManager } from '../bee-manager'
 import { OperationStore } from '../coordination/operations'
 import type { MemberBackend } from '../models'
 import { bindComposeBee } from './beer'
-import { ComposePool, poolKeyFor, type ComposeBeeLease } from './pool'
+import { ComposePool, poolKeyFor, type ComposeBeeLease, type ComposeProfileRef } from './pool'
 import { parseComposeTool, mainComposeTools, MEMBER_COMPOSE_TOOLS } from './tools'
 import { parseSwarmComposeRegistration, type ParsedSwarmComposeOptions, type SwarmComposeRegistration, type SwarmDslWorkflow, type SwarmWorkflowGraph } from './types'
 
@@ -51,6 +51,8 @@ export interface ComposeStep {
   name?: string
   model?: string
   instructions?: string
+  /** Run on a fixed Bee profile. Mutually exclusive with role, name, model and instructions. */
+  profile?: ComposeProfileRef
   context?: string
   constraints?: string
   expectedOutput?: string
@@ -265,7 +267,7 @@ export class ComposeRunner {
     try {
       await this.publishRun(record, 'started')
       signal.throwIfAborted()
-      const run = workflow.run(args, nodeId => this.client(record, nodeId))
+      const run = workflow.run(args, (nodeId, options) => this.client(record, nodeId, options?.profile))
       const stop = () => run.cancel()
       const unsubscribe = run.subscribe(() => {
         record.workflow!.snapshot = run.snapshot()
@@ -551,14 +553,20 @@ export class ComposeRunner {
       if (this.turnEnded()) throw turnEndedError()
       record.started++
       await this.publishRun(record, 'progress')
-      const role = step.role ?? this.deps.defaultStepRole ?? 'compose'
+      const profile = step.profile
+      if (profile && (step.role !== undefined || step.name !== undefined || step.model !== undefined || step.instructions !== undefined)) {
+        throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'A fixed profile step cannot also set role, name, model or instructions')
+      }
+      // A profile step's route follows the profile ID, as with bee_create; the bee takes its name from the profile.
+      const role = profile ? profile.id : step.role ?? this.deps.defaultStepRole ?? 'compose'
       const backend = this.deps.resolveBackend(role)
-      const poolKey = poolKeyFor(backend, step.model, step.instructions)
+      const poolKey = poolKeyFor(backend, step.model, step.instructions, profile)
       lease = await this.pool!.acquire({
         role,
-        name: step.name ?? (step.role ? `compose-${role}` : 'compose'),
+        name: profile ? profile.id : step.name ?? (step.role ? `compose-${role}` : 'compose'),
         ...(step.model !== undefined ? { model: step.model } : {}),
         ...(step.instructions !== undefined ? { instructions: step.instructions } : {}),
+        ...(profile ? { profile } : {}),
       }, poolKey, backend, this.ended.signal)
       const handle = this.deps.members.composeDelegate(lease.beeId, {
         task: step.prompt,
@@ -593,7 +601,7 @@ export class ComposeRunner {
   }
 
   /** Façade Client bound to one run; agent()/beer() with it execute as bees. */
-  client(record: RunRecord, workflowNodeId?: string): Client {
+  client(record: RunRecord, workflowNodeId?: string, profile?: ComposeProfileRef): Client {
     const runner = this
     const delegate: SwarmComposeDelegate = {
       run: { runId: record.runId, depth: record.depth },
@@ -609,7 +617,7 @@ export class ComposeRunner {
       openSession: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       dispose: async () => {},
       sessions: {
-        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open, workflowNodeId),
+        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open, workflowNodeId, profile),
         resume: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
         fork: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       },
@@ -618,7 +626,7 @@ export class ComposeRunner {
     return client as unknown as Client
   }
 
-  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }, workflowNodeId?: string): object {
+  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }, workflowNodeId?: string, profile?: ComposeProfileRef): object {
     if (open.permissionMode !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'permissionMode is owned by the swarm session')
     if (open.config !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'config is owned by the swarm session')
     if (open.cwd !== undefined && open.cwd !== this.deps.params.cwd) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'cwd is fixed to the swarm session working directory')
@@ -627,7 +635,7 @@ export class ComposeRunner {
       capabilities,
       submit: async (options: { input: string | unknown[]; outputSchema?: JsonSchema }) => {
         if (typeof options.input !== 'string') throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'Compose sessions accept a plain text prompt')
-        const result = await this.step({ prompt: options.input, model: open.model, instructions: open.instructions, ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}) }, record, workflowNodeId)
+        const result = await this.step({ prompt: options.input, model: open.model, instructions: open.instructions, ...(profile ? { profile } : {}), ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}) }, record, workflowNodeId)
         return { result: async () => result }
       },
       close: async () => {},

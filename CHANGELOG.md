@@ -6,6 +6,16 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [0.3.25] - 2026-12-11
+
+- Add `createGrokBuildAcpAdapter()` to `@anureo/adapter-acp` and `--harness grok` to the CLI, driving Grok Build over standard ACP.
+- Add the opt-in `authenticate` and `sessionMeta` ACP adapter options, and redact `xai-` keys from adapter diagnostics.
+- Let Compose steps run on fixed Bees: `beer()` and `ctx.beer()` accept `profileId` and `profileScope`, and pooled bees keep the profile's instructions, model, effort, evolution pin and review.
+- Let DSL agent steps choose a fixed Bee through an optional `profile` input on the built-in `respond` and `reviewDocument` actions.
+- Pass validated input ports to DSL agent bindings as `options(context, input)`.
+- Add the Host option `enableProjectBeeProfiles` to register a workspace's `.anureo/bees/*.yaml` as fixed Bees in Swarm sessions, so Host-run Compose and DSL steps can use them.
+- **BREAKING**: Fixed Bee profiles are now YAML files (`<id>.yaml`) instead of JSON in `~/.anureo/bees/` and `<project>/.anureo/bees/`; `.json` profiles are no longer loaded. Convert them with any JSON-to-YAML tool.
+
 ## [0.3.24] - 2026-12-10
 
 - Let opted-in Swarm deployments save completed temporary Bees as project-scoped fixed Bees, then resume their sessions on follow-up assignments.

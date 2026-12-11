@@ -63,6 +63,21 @@ export interface AcpPermissionContext {
 export type AcpPermissionPolicy =
   | AcpPermissionDecision
   | ((context: AcpPermissionContext) => AcpPermissionDecision | undefined | Promise<AcpPermissionDecision | undefined>);
+/**
+ * Opt-in ACP `authenticate` step for agents that advertise `authMethods` and refuse `session/new` until authenticated.
+ * Omitting it keeps the baseline behavior of never calling `authenticate`. The adapter never starts an interactive
+ * login, never reads credential files, and never retries a different method after a rejection.
+ */
+export interface AcpAuthenticateOptions {
+  /** Use exactly this advertised method; rejects with AUTH_REQUIRED when the agent does not advertise it. */
+  methodId?: string;
+  /** Allowlist for automatic selection. The first advertised method contained in this list wins, in advertised order. Defaults to every advertised method. */
+  methods?: readonly string[];
+  /** Sent as `_meta` on the `authenticate` request, for example `{ headless: true }`. */
+  meta?: JsonObject;
+  /** Hint appended to the AUTH_REQUIRED message when authentication cannot proceed. */
+  hint?: string;
+}
 /** Configure a spawned ACP agent or an injected message transport and optional host resource policies. */
 export interface AcpAdapterOptions {
   /** Executable for stdio; required when connect is omitted. */
@@ -100,6 +115,10 @@ export interface AcpAdapterOptions {
    * notices so they remain auditable.
    */
   autoRespondPermission?: AcpPermissionPolicy;
+  /** Authenticate after `initialize` when the agent advertises `authMethods`. Omitted means never authenticate. */
+  authenticate?: AcpAuthenticateOptions;
+  /** Vendor `_meta` merged into every `session/new`, `session/load` and `session/resume` request. Adapter-owned `ahp` metadata wins on conflict. */
+  sessionMeta?: JsonObject;
   /**
    * Receive nonempty resume/load snapshots after identity/configuration capture and before initial overrides.
    * Historical updates have no turn boundaries; title updates instead enter session metadata.

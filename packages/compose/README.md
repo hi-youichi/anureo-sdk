@@ -200,12 +200,54 @@ const run = runWorkflow(compiled.workflow, { text: 'hello' }, host, { maxConcurr
 console.log(await run.result) // { status: 'succeeded', value: 'HELLO' }
 ```
 
+An `agent` action binding supplies `prompt(input)` and `options(context, input)`. Both receive the validated input ports, so a host can pick the client, model or instructions per step from its inputs.
+
 Use `compiled.workflow.plan` to render the graph and input form. The plan carries
 JSON Schema descriptions, ports, and UTF-16 source ranges. `runWorkflow` accepts
 the compiled handle and verifies its contracts against the current host before
 starting work. `snapshot()` and `subscribe()` expose run and node states, while
 `readNodeOutputs(id)` reads a successful node's port values. Unsubscribe when
 the observer is finished. The final result awaits every dispatched handler.
+
+### Importing workflows
+
+A workflow file can import other workflow files and call them as steps. An import
+brings in the one workflow its file declares, under that workflow's name. A call
+takes the imported workflow's parameters as inputs and has one output port,
+`result`, which carries its `return` value.
+
+```
+import "./lib/review.workflow"
+
+workflow main(path: Path): ReviewFindings {
+  step r = workflow review(path: path)
+  return r.result
+}
+```
+
+The compiler expands each call into the imported workflow's nodes, named
+`<step>.<node>` (`r.read`, `r.review`), so the plan, the runner and previews see
+one flat graph of `code` and `agent` nodes. Calling the same workflow twice
+creates two independent copies. Inlined nodes carry the source range of the
+call, because the imported text is not part of the importing document. Import
+cycles, duplicate workflow names, unknown workflows and type mismatches at the
+call are compile diagnostics. A diagnostic inside an imported file has a
+`module` field naming that file, and its range refers to that file's text.
+
+`compileWorkflow` never reads files. Pass `resolveImport(specifier, importer)`
+in its options to supply the text, and decide there which specifiers are
+allowed. Without it, imports fail with `DSL_IMPORT_UNAVAILABLE`. A resolver
+returns `{ id, source }`, where `id` identifies the module for cycle detection
+and diagnostics, and `importer` is the `id` of the importing module, or
+`undefined` for the root. Set `options.id` to the root's own module ID so an
+import that leads back to it is caught immediately. The resolver is synchronous.
+Call `listImports(source)` to read the specifiers a source declares, load those
+files, and then compile.
+
+Swarm hosts resolve imports as `./` or `../` paths relative to the importing file,
+inside `.anureo/compose`. They load at most 16 files, require the `.workflow`
+extension, reject symbolic links, and include imported files in the preview
+revision. Workflows authored inside a session cannot import.
 
 Host authors implement `ActionBinding`. A `code` binding supplies `invoke` and
 can honor the context's `AbortSignal` for cooperative cancellation. An `agent`
@@ -245,7 +287,8 @@ for the report data, and exposes the graph through `--plan`.
   access to the active run and tracks admission, pending work and sticky failures.
 - [DSL entry](src/dsl/index.ts) exposes the [compiler](src/dsl/compile.ts),
   [host registry](src/dsl/host.ts), and [graph runner](src/dsl/run.ts).
-  The [parser](src/dsl/parser.ts) captures source ranges. The
+  The [parser](src/dsl/parser.ts) captures source ranges and import declarations. The compiler
+  resolves imports through the caller's resolver and inlines them. The
   [plan contract](src/dsl/plan.ts) supplies data for preview and execution.
 - [Persistence](src/persistence/) holds the [target writer](src/persistence/store.ts), the
   [source reader](src/persistence/replay.ts), and the [journal](src/persistence/journal.ts).

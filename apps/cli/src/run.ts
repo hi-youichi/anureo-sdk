@@ -8,7 +8,7 @@ import { printEvent, printResult } from './project'
 import { codexModels, claudeModels, piModels, loadSwarmModelCatalog } from './models'
 
 /** Native harnesses available directly or as the backend for a swarm. */
-export const BACKEND_HARNESSES = ['codex', 'claude', 'hermes', 'pi', 'acp'] as const
+export const BACKEND_HARNESSES = ['codex', 'claude', 'hermes', 'pi', 'acp', 'grok'] as const
 type BackendHarness = (typeof BACKEND_HARNESSES)[number]
 export type HarnessSelection = { name: BackendHarness } | { name: 'swarm'; backend: BackendHarness }
 /** Sandbox axis values; only harnesses with a defined mapping accept the flag. */
@@ -76,6 +76,11 @@ async function createAdapter(harness: BackendHarness, options: RunOptions, io: R
           const { createPiCatalogSession } = await import('@anureo/adapter-pi/catalog')
           return piModels((await createPiCatalogSession({ cwd: options.cwd })).models)
         } }
+      }
+      case 'grok': {
+        // Grok Build over ACP: --args extends the agent flags before the stdio mode, and credentials come from `grok login` or XAI_API_KEY.
+        const { createGrokBuildAcpAdapter } = await import('@anureo/adapter-acp')
+        return { adapter: createGrokBuildAcpAdapter({ ...(command && { command }), ...(options.harnessArgs?.length && { agentArgs: options.harnessArgs }) }) }
       }
       case 'acp': {
         const { createAcpAdapter } = await import('@anureo/adapter-acp')

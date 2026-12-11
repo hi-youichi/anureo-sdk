@@ -146,6 +146,55 @@ test('steps queue behind the concurrency limit and pooled bees reuse one member 
   await client.dispose()
 })
 
+test('profile steps run on a pooled instance of a fixed Bee and keep its identity', async () => {
+  const tasks: string[] = []
+  const backend = await fixture(echoTask(tasks))
+  const profiles = [{ id: 'tester', name: 'Tester', description: 'Tests', instructions: 'Check boundary cases.' }]
+  const client = await createClient({
+    adapter: createSwarmAdapter({
+      backend: backend.client, profiles,
+      compose: {
+        registrations: [{
+          id: 'fixed', description: 'Fixed profile steps', revision: '1',
+          run: async (_args: Record<string, never>, ctx) => ({
+            first: await beer('first', { client: ctx.client, cwd: ctx.cwd, profileId: 'tester' }),
+            second: await beer('second', { client: ctx.client, cwd: ctx.cwd, profileId: 'tester', profileScope: undefined }),
+            temporary: await beer('third', { client: ctx.client, cwd: ctx.cwd }),
+            bad: await beer('fourth', { client: ctx.client, cwd: ctx.cwd, profileId: 'missing' }).catch(error => (error as HarnessSdkError).code),
+            conflict: await beer('fifth', { client: ctx.client, cwd: ctx.cwd, profileId: 'tester', model: 'other' }).catch(error => (error as HarnessSdkError).code),
+            scoped: await beer('sixth', { client: ctx.client, cwd: ctx.cwd, profileId: 'tester', profileScope: 'user' }).catch(error => (error as HarnessSdkError).code),
+          }),
+        }],
+      },
+    }),
+    identity: { adapterId: 'swarm', runtimeConfigId: 'workflow-test' },
+  })
+  const session = await client.sessions.create({ cwd })
+  const result = await (await session.submit({ input: '/compose run fixed' })).result({ timeoutMs: null })
+  expect(result.status).toBe('completed')
+  const payload = JSON.parse(result.text!) as { result: string }
+  expect(JSON.parse(payload.result)).toEqual({
+    first: 'done: first', second: 'done: second', temporary: 'done: third',
+    bad: 'SWARM_INVALID_PROFILE', conflict: 'SWARM_INVALID_PROFILE', scoped: 'SWARM_INVALID_PROFILE',
+  })
+  const subagents = result.items.filter(item => item.type === 'subagent') as { name: string; extensions?: { swarm?: { kind: string; profileId?: string } } }[]
+  const fixed = subagents.filter(item => item.extensions?.swarm?.profileId === 'tester')
+  expect(fixed).toHaveLength(2)
+  expect(fixed.every(item => item.name === 'Tester' && item.extensions?.swarm?.kind === 'fixed')).toBe(true)
+  expect(subagents.filter(item => item.extensions?.swarm?.kind === 'temporary')).toHaveLength(1)
+  // Both profile steps share one fixed-profile bee; the temporary step uses its own.
+  const members = backend.opened.filter(params => params.mcpServers?.some(server => server.name === 'anureo-swarm-member'))
+  expect(members).toHaveLength(2)
+  expect(members.filter(params => params.instructions?.includes('Check boundary cases.'))).toHaveLength(1)
+  await client.dispose()
+})
+
+test('profile options require a swarm client and a profile', async () => {
+  const backend = await fixture(echoTask([]))
+  await expect(beer('x', { client: backend.client, cwd, profileId: 'tester' })).rejects.toMatchObject({ code: 'SWARM_OPTION_REQUIRES_SWARM' })
+  await backend.client.dispose()
+})
+
 test('workflow bees inherit the swarm session permission mode', async () => {
   const tasks: string[] = []
   const backend = await fixture(echoTask(tasks))

@@ -18,7 +18,8 @@ export type ActionBinding =
   | (ActionSpec & {
       kind: 'agent'
       prompt(input: PortValues): string
-      options(context: StepContext): Omit<AgentOptions, 'schema'>
+      /** `input` holds the validated input ports, so the host can choose the client or backend per step. */
+      options(context: StepContext, input: PortValues): Omit<AgentOptions, 'schema'>
     })
 
 export interface DslRegistry {
@@ -104,7 +105,7 @@ export function createDslHost(registry: DslRegistry): WorkflowHost {
       spec,
       async invoke(input, context) {
         const text = prompt(input)
-        const prepared = prepareAgentCall({ ...options(context), schema })
+        const prepared = prepareAgentCall({ ...options(context, input), schema })
         context.signal.throwIfAborted()
         const outcome = await executeAgent(text, prepared)
         if (outcome.status === 'dropped') throw new HarnessSdkError(outcome.error.code)

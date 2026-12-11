@@ -8,6 +8,8 @@ export interface Diagnostic {
   readonly message: string
   readonly span: SourceSpan
   readonly related?: readonly { readonly message: string; readonly span: SourceSpan }[]
+  /** Module ID whose source the spans refer to. Absent when they refer to the compiled root source. */
+  readonly module?: string
 }
 
 export class DslDiagnostic extends Error {
@@ -16,7 +18,7 @@ export class DslDiagnostic extends Error {
   }
 }
 
-const keywords = new Set(['workflow', 'step', 'code', 'agent', 'return', 'true', 'false', 'null'])
+const keywords = new Set(['import', 'workflow', 'step', 'code', 'agent', 'return', 'true', 'false', 'null'])
 
 export function isIdentifier(name: string): boolean {
   return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name) && !keywords.has(name)

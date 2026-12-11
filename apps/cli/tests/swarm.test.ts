@@ -72,15 +72,15 @@ test('retains both profile origins from the Git root and supports default and sc
     const projectProfile = { name: 'Project tester', description: 'Test coverage', instructions: 'Project instructions' }
     await Promise.all([
       writeFile(join(project, '.git'), 'gitdir: ../main/.git/worktrees/project'),
-      writeFile(join(userBees, 'reviewer.json'), JSON.stringify({ ...userProfile, name: 'Reviewer' })),
-      writeFile(join(userBees, 'tester.json'), JSON.stringify(userProfile)),
-      writeFile(join(projectBees, 'tester.json'), JSON.stringify(projectProfile)),
+      writeFile(join(userBees, 'reviewer.yaml'), JSON.stringify({ ...userProfile, name: 'Reviewer' })),
+      writeFile(join(userBees, 'tester.yaml'), JSON.stringify(userProfile)),
+      writeFile(join(projectBees, 'tester.yaml'), JSON.stringify(projectProfile)),
     ])
 
     expect(await loadBeeProfiles(cwd, homeDirectory)).toEqual([
-      { profile: { ...userProfile, id: 'reviewer', name: 'Reviewer' }, source: { scope: 'user', namespace: userBees }, sourceFile: join(userBees, 'reviewer.json') },
-      { profile: { ...projectProfile, id: 'tester' }, source: { scope: 'project', namespace: projectBees }, sourceFile: join(projectBees, 'tester.json') },
-      { profile: { ...userProfile, id: 'tester' }, source: { scope: 'user', namespace: userBees }, sourceFile: join(userBees, 'tester.json') },
+      { profile: { ...userProfile, id: 'reviewer', name: 'Reviewer' }, source: { scope: 'user', namespace: userBees }, sourceFile: join(userBees, 'reviewer.yaml') },
+      { profile: { ...projectProfile, id: 'tester' }, source: { scope: 'project', namespace: projectBees }, sourceFile: join(projectBees, 'tester.yaml') },
+      { profile: { ...userProfile, id: 'tester' }, source: { scope: 'user', namespace: userBees }, sourceFile: join(userBees, 'tester.yaml') },
     ])
 
     const fixture = fileURLToPath(new URL('../../../packages/adapter/swarm/tests/fake-acp.mjs', import.meta.url))
@@ -95,8 +95,8 @@ test('retains both profile origins from the Git root and supports default and sc
         '--cd', 'src', '--output', 'result', '--verbose', `${mention} Check tests`,
       ], { cwd: project, homeDirectory })
       expect({ mention, code, stderr }).toMatchObject({ code: 0 })
-      expect(stderr).toContain(`bee @project/tester from ${join(projectBees, 'tester.json')}`)
-      expect(stderr).toContain(`bee @user/tester from ${join(userBees, 'tester.json')}`)
+      expect(stderr).toContain(`bee @project/tester from ${join(projectBees, 'tester.yaml')}`)
+      expect(stderr).toContain(`bee @user/tester from ${join(userBees, 'tester.yaml')}`)
       const result = JSON.parse(stdout)
       expect(result.status).toBe('completed')
       expect(result.items.find((item: { type: string }) => item.type === 'subagent')).toMatchObject({

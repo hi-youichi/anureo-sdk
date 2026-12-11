@@ -1,5 +1,6 @@
 .anureo/*
 !.anureo/bees/
+.anureo/bees/scopecheck-*.yaml
 .anureo/bees/scopecheck-*.json
 node_modules/
 artifacts/

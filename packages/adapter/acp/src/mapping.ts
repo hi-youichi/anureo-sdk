@@ -130,6 +130,7 @@ export class AcpUpdateMapper {
     this.ended.clear();
     this.compaction.clear();
     this.serial = 0;
+    this.toolBoundary = 0;
   }
   /**
    * Flush unended cached items in insertion order, promoting running status to completed and
@@ -220,6 +221,7 @@ export class AcpUpdateMapper {
   private readonly items = new Map<string, Item>();
   private readonly ended = new Set<string>();
   private serial = 0;
+  private toolBoundary = 0;
   private readonly compaction = new Map<string, string>();
   /**
    * Cache a turn's item before publishing it. An unseen ID starts even in completion mode.
@@ -258,15 +260,20 @@ export class AcpUpdateMapper {
     this.setState({ sessionTitle: title });
     await this.sink.emit({ type: 'session/metadata', payload: { title } });
   }
+  private anonymousAgentItemId(kind: string): string {
+    return `acp:unkeyed:${kind}:${this.toolBoundary}`;
+  }
+
   /**
-   * Accumulate message chunks by kind and message ID, falling back to one item per kind.
+   * Accumulate chunks by native message ID. Without an ID, agent text and reasoning
+   * occupy separate items before and after a tool starts.
    * Publish a start before the first delta. User items emit full patches and agent/reasoning
    * items emit text deltas. Unsupported content is retained in notices. complete flushes the items.
    */
   private async updateMessage(update: Record<string, unknown>, turnId: string): Promise<void> {
-    const kind = update.sessionUpdate;
-    const nativeId = typeof update.messageId === 'string' ? update.messageId : String(kind);
-    const id = `${String(kind)}:${nativeId}`;
+    const kind = String(update.sessionUpdate);
+    const id = typeof update.messageId === 'string' ? `${kind}:${update.messageId}`
+      : kind === 'user_message_chunk' ? `${kind}:${kind}` : this.anonymousAgentItemId(kind);
     const chunk = text(update.content);
     if (!chunk && record(update.content).type !== 'text') {
       await this.sink.emit({
@@ -303,6 +310,11 @@ export class AcpUpdateMapper {
     const id = String(update.toolCallId);
     const previousItem = this.items.get(id);
     const previousToolCall = previousItem?.type === 'toolCall' ? previousItem : undefined;
+    if (!previousToolCall) {
+      const reasoning = this.items.get(this.anonymousAgentItemId('agent_thought_chunk'));
+      this.toolBoundary += 1;
+      if (reasoning?.type === 'reasoning') await this.upsert({ ...reasoning, status: 'completed' }, 'completion');
+    }
     const item = toolSnapshot(id, update, previousToolCall);
     await this.upsert(item, item.status !== 'running' ? 'completion' : 'snapshot');
   }

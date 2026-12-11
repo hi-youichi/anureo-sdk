@@ -20,6 +20,12 @@ import type { AcpAdapterOptions, AcpChannel, AcpPermissionDecision, AcpTerminalP
 import { processStream } from './stdio';
 import { stopOutcome } from './stop';
 
+/** Build the optional `_meta` entry for session open requests. Adapter-owned entries override vendor keys of the same name. */
+function _metaFor(vendor: JsonObject | undefined, own: JsonObject | undefined): { _meta?: JsonObject } {
+  if (!vendor && !own) return {};
+  return { _meta: { ...vendor, ...own } };
+}
+
 /** Connect an ACP agent to the SDK adapter port. Hosts normally pass a factory result to createClient,
  * which orders initialization, session acquisition and disposal through its output wrapper.
  * Direct adapter users must initialize before opening and await disposal even after setup failure. */
@@ -68,6 +74,8 @@ export class AcpAdapter implements HarnessAdapter {
       } });
       if (this.closing) throw new HarnessSdkError('RUNTIME_DISPOSED');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new HarnessSdkError('PROTOCOL_VERSION_UNSUPPORTED');
+      await this.authenticate(info);
+      if (this.closing) throw new HarnessSdkError('RUNTIME_DISPOSED');
       this.info = info;
       this.configureCapabilities();
     } catch (cause) {
@@ -75,6 +83,27 @@ export class AcpAdapter implements HarnessAdapter {
       const error = this.withDiagnostics(sdkError(cause, 'ACP_HANDSHAKE_FAILED', true));
       if (this.channel === channel) await rethrowAfterRelease(error, () => this.releaseTransport());
       throw error;
+    }
+  }
+  /** Run the opted-in `authenticate` step. Pick one advertised method without consulting the environment, send it once,
+   * and fail with AUTH_REQUIRED on any rejection: no other method is tried, so a failed attempt never turns into a login flow. */
+  private async authenticate(info: acp.InitializeResponse): Promise<void> {
+    const options = this.options.authenticate;
+    const advertised = (info.authMethods ?? []).map(method => method.id);
+    if (!options || advertised.length === 0) return;
+    const methodId = options.methodId !== undefined
+      ? (advertised.includes(options.methodId) ? options.methodId : undefined)
+      : advertised.find(id => !options.methods || options.methods.includes(id));
+    const hint = options.hint ? ` ${options.hint}` : '';
+    if (methodId === undefined) {
+      throw new HarnessSdkError('AUTH_REQUIRED', `ACP agent advertises no usable authentication method (advertised: ${advertised.join(', ')}).${hint}`);
+    }
+    try {
+      await this.call('authenticate', { methodId, ...(options.meta ? { _meta: options.meta } : {}) });
+    } catch (cause) {
+      const error = errorFromNative(cause);
+      if (error.code === 'REQUEST_TIMEOUT' || error.code === 'ACP_CONNECTION_CLOSED') throw error;
+      throw new HarnessSdkError('AUTH_REQUIRED', `ACP authentication with method ${methodId} was rejected.${hint}`, false, false, { methodId });
     }
   }
   /** Issue a native request with requestTimeoutMs (30 seconds by default). Rejections are translated
@@ -235,7 +264,7 @@ export class AcpAdapter implements HarnessAdapter {
     const common = {
       cwd: params.cwd,
       mcpServers: mcp(params.mcpServers),
-      ...(params.instructions ? { _meta: { ahp: { version: 1, instructions: params.instructions } } } : {}),
+      ..._metaFor(this.options.sessionMeta, params.instructions ? { ahp: { version: 1, instructions: params.instructions } } : undefined),
     };
     if (params.mode === 'new') return { method: 'session/new', params: common };
     if (params.mode === 'resume') {
@@ -620,9 +649,13 @@ export class AcpBackendSession implements BackendSession {
     if (Object.hasOwn(data, 'sessionTitle')) { this.sessionTitle = data.sessionTitle as string | null; return; }
     this.configurationData = { ...this.configurationData, ...data };
     if (typeof data.currentModeId === 'string') this.configurationData.modes = { ...record(this.configurationData.modes), currentModeId: data.currentModeId };
-    const descriptor = configuration(this.configurationData); this.configKeys = descriptor.keys;
-    this.capabilities.config = { options: descriptor.options }; this.config = { ...this.config, ...descriptor.values };
-    if (typeof data.currentModeId === 'string') this.config.mode = data.currentModeId;
+    const descriptor = configuration(this.configurationData);
+    const config = { ...this.config, ...descriptor.values };
+    for (const key of this.configKeys.keys()) if (!descriptor.keys.has(key)) delete config[key];
+    if (typeof data.currentModeId === 'string') config.mode = data.currentModeId;
+    this.configKeys = descriptor.keys;
+    this.capabilities.config = { options: descriptor.options };
+    this.config = config;
     this.capabilityRevision++;
   }
   /** AcpAdapter routes session/update here: retain bounded load snapshots without replay, or await live projection.

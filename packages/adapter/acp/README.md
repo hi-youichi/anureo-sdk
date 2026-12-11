@@ -58,6 +58,8 @@ the failed field and requires recovery when true.
 | `maxFrameBytes` | Maximum bytes per incoming or outgoing stdio line (default 8 MiB; oversized frames fail with `BACKPRESSURE_EXCEEDED`) |
 | `onLoadSnapshot` | Receive `session/load` snapshot updates separately from the realtime event stream |
 | `stderrTailLines`, `onStderr` | Set the retained stderr line limit (default 200) and receive redacted lines; `0` disables capture and callbacks |
+| `authenticate` | Opt in to ACP `authenticate` after `initialize` (`methodId`, `methods` allowlist, `meta`, `hint`). Omitted means the adapter never authenticates; see [Driving Grok Build](#driving-grok-build) |
+| `sessionMeta` | Vendor `_meta` merged into `session/new`, `session/load` and `session/resume`; adapter-owned `ahp` entries win on conflict |
 | `autoRespondPermission` | Answer `session/request_permission` without an AHP interaction; undecided or unoffered kinds fall back to the human path |
 
 ACP JSON-RPC error codes map to typed SDK errors (`-32601` → `CAPABILITY_UNSUPPORTED`, `-32602` → `INVALID_PARAMS`, `-32000` → `AUTH_REQUIRED`, `-32002` → `RESOURCE_NOT_FOUND`); a dropped connection surfaces as `ACP_CONNECTION_CLOSED` with `outcomeUnknown`, never as a silent success.
@@ -85,6 +87,37 @@ const session = await client.sessions.create({ cwd: workspace, model: 'deepseek-
 
 DSH advertises the standard ACP v1 baseline only — no `_ahp` extension, no modes, `embeddedContext: false` — so `fork`, `revert`, `steer`, `history`, `goal`, `compact`, `review` and `file` prompt blocks stay unavailable, and `permissionMode` must not be passed. Model values resolve against the advertised `provider/model` enum, so a bare `deepseek-v4-flash` becomes `deepseek-official/deepseek-v4-flash` before it reaches the backend. Auto-approval is opt-in because DSH offers only `allow_once` / `reject_once`; the policy is the only way to run unattended.
 
+## Driving Grok Build
+
+`createGrokBuildAcpAdapter()` presets `grok --no-auto-update agent --no-leader stdio` for xAI's Grok Build agent (Grok Build must be on `PATH`; credentials come from `grok login` or `XAI_API_KEY`):
+
+```typescript
+import { createClient } from '@anureo/sdk'
+import { createGrokBuildAcpAdapter } from '@anureo/adapter-acp'
+
+const client = await createClient({
+  adapter: createGrokBuildAcpAdapter({ cwd: workspace, autoApprove: true }),
+  identity: { adapterId: 'grok-build', runtimeConfigId: 'local' },
+})
+const session = await client.sessions.create({ cwd: workspace })
+```
+
+Grok advertises `authMethods` and refuses `session/new` until the client authenticates. The preset opts in to `authenticate` with `_meta: { headless: true }` and picks the first advertised method among `xai.api_key` and `cached_token`; pin one with `authMethodId`. The advertised set depends on the build and the environment: a Grok 2.0.15 unified build with no credentials advertised only the interactive `grok.com` method, whose `authenticate` blocks waiting for a browser sign-in. The preset never calls it, so client initialization fails fast with `AUTH_REQUIRED`. It never starts a login flow, never reads Grok's credential files, and never falls back to a second method: a rejection fails client initialization with `AUTH_REQUIRED` and a hint to run `grok login` or set `XAI_API_KEY`. A session token saved by `grok login` takes precedence over `XAI_API_KEY` inside Grok itself.
+
+| Option | Purpose |
+|---|---|
+| `command` | Executable, default `grok` |
+| `grokHome` | Child `GROK_HOME` for credentials, sessions and config; an explicit `env.GROK_HOME` wins |
+| `authMethodId` | Pin one advertised authentication method |
+| `autoApprove` | Client-side allow-once policy with `ACP_PERMISSION_AUTO_ANSWERED` audit notices; default off |
+| `alwaysApprove` | Starts the agent with `--always-approve`; Grok skips approval itself and the adapter sees no requests, so there is no audit notice. Grok deny rules and hooks still apply; default off |
+| `agentArgs` | Extra agent flags inserted before `stdio` |
+| `rules`, `systemPromptOverride`, `agentProfile`, `pluginDirs` | Sent as `session/new` `_meta` |
+
+The preset sets `RUST_LOG=error` unless the host already defines it, because headless Grok logs nothing by default and the retained stderr tail would be empty. `--no-leader` gives every adapter its own agent process. The `requestTimeoutMs` default is 120,000.
+
+Only the standard ACP surface is bridged: sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options. Grok's `x.ai/*` extension methods (fork, rewind, compaction, git, worktrees) and its private question and plan-review requests are not mapped yet. The adapter answers an unknown agent request with a JSON-RPC error so the agent cannot wait on it forever, and ignores unknown `x.ai/*` notifications. Grok Build is a beta; the preset follows its documented `grok agent stdio` behavior and is exercised against a scripted double, not a live agent.
+
 ## Development
 
 ```sh
@@ -94,6 +127,17 @@ bun test tests
 ```
 
 The conformance tests spawn a scripted ACP agent (implementing the standard wire protocol) as a real child process over stdio.
+
+## Code structure
+
+- [`src/adapter.ts`](src/adapter.ts) — `AcpAdapter` and `AcpBackendSession`: handshake, optional `authenticate`, session open, prompts, permissions, native lifecycle.
+- [`src/options.ts`](src/options.ts) — host contracts: ports, `AcpAdapterOptions`, `AcpAuthenticateOptions`, permission policies.
+- [`src/mapping.ts`](src/mapping.ts) — ACP updates, input blocks, MCP servers and configuration to AHP items.
+- [`src/extensions.ts`](src/extensions.ts) — optional `_meta.ahp` and neutral goal capabilities.
+- [`src/stdio.ts`](src/stdio.ts), [`src/diagnostics.ts`](src/diagnostics.ts) — child-process transport, frame limits, redacted stderr tail.
+- [`src/stop.ts`](src/stop.ts), [`src/request-error.ts`](src/request-error.ts), [`src/file-changes.ts`](src/file-changes.ts) — stop reasons, native error translation, file-change projection.
+- [`src/dsh.ts`](src/dsh.ts), [`src/grok-build.ts`](src/grok-build.ts) — agent presets over `createAcpAdapter`; [`src/index.ts`](src/index.ts) is the only public entry.
+- [`tests/`](tests) — scripted ACP peers in `tests/fixtures` (`dsh-acp.mjs`, `grok-acp.mjs`, `fake-acp.mjs`) driven as real child processes.
 
 ## Documentation
 

@@ -1,6 +1,6 @@
 {
   "name": "@anureo/cli",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "description": "Single-turn agent runner printing the unified AHP event stream for Codex, Claude, Hermes, Pi, ACP, and Swarm",
   "license": "Apache-2.0",
   "repository": {
@@ -23,6 +23,7 @@
     "@anureo/adapter-pi": "workspace:*",
     "@anureo/adapter-swarm": "workspace:*",
     "@anureo/protocol": "workspace:*",
-    "@anureo/sdk": "workspace:*"
+    "@anureo/sdk": "workspace:*",
+    "yaml": "2.9.0"
   }
 }

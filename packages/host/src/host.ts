@@ -1,5 +1,6 @@
 import { HarnessCatalogService } from "./catalog";
 import { createOwnedSwarmClient } from "./swarm-client";
+import { loadProjectBeeProfiles } from "./swarm-profiles";
 import { swarmComposeOptions } from "./swarm-workflows";
 import { createSwarmWorkflowAuthoring, inspectSwarmDsl, loadSwarmDsl } from "./swarm-dsl";
 import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
@@ -66,6 +67,8 @@ export interface HostOptions {
   allowComposeFiles?:(context:{projectId:string;ownerId:string;cwd:string})=>boolean|Promise<boolean>;
   /** Allow Swarm sessions to run revision-pinned declarative workspace workflows. */
   enableWorkflowDsl?:boolean;
+  /** Register `.anureo/bees/<id>.yaml` in a Swarm session's workspace as project-scoped fixed Bees (read when the session opens). */
+  enableProjectBeeProfiles?:boolean;
   /** Private state root for completed temporary Bees, scoped by project and owner. */
   beePromotionDirectory?: string;
   can:(principal:Principal,projectId:string,minimum:Role)=>boolean|Promise<boolean>;
@@ -933,9 +936,10 @@ export class HarnessHost {
             workflowAuthoring:createSwarmWorkflowAuthoring(cwd),
           };
         }
+        const profileEntries=this.options.enableProjectBeeProfiles?await loadProjectBeeProfiles(record.cwd,code=>this.options.onError?.(code)).catch(()=>{this.options.onError?.("SWARM_PROFILE_LOAD_FAILED");return undefined;}):undefined;
         const promotionRoot=this.options.beePromotionDirectory;
         const beePromotion=promotionRoot?{directory:path.join(promotionRoot,createHash("sha256").update(JSON.stringify([record.projectId,record.ownerId])).digest("hex"))}:undefined;
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion);
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion,profileEntries);
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;
