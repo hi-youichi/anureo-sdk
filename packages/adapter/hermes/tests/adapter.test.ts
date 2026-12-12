@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { createClient, type Client, type InteractionHandlers, type Session } from '@anureo/sdk'
 import { spawnHarnessProcess } from '@anureo/sdk/process'
 import type { AhpEvent } from '@anureo/protocol'
-import type { HermesAdapterOptions } from '../src'
+import { hermesProviderModelId, type HermesAdapterOptions } from '../src'
 import { startFake, until } from './helpers'
 
 /** Run assertions with an initialized client, then dispose client observation before stopping the fixture owner. */
@@ -436,6 +436,23 @@ test('Hermes session model changes remain session-scoped, survive resume, and re
   })
 })
 
+
+test('Hermes sends the provider for duplicate model names and restores the selected route', async () => {
+  await withFixture('provider-models', async (fixture, client) => {
+    const model = 'shared/model:tag'
+    const original = hermesProviderModelId('qwen9b-do', model)!
+    const target = hermesProviderModelId('custom:other-provider', model)!
+    const session = await client.sessions.create({ cwd: tmpdir(), model: original })
+    expect((await fixture.state()).createParams[0]).toMatchObject({ provider: 'qwen9b-do', model })
+    expect(session.snapshot).toMatchObject({ model, config: { model: original } })
+    const changed = await session.request('session/config/set', { requestId: 'other-provider', sessionId: session.id, patch: { model: target } })
+    expect(changed).toMatchObject({ model, config: { model: target } })
+    const binding = session.binding
+    await session.close()
+    const resumed = await client.openSession({ requestId: 'resume-provider', mode: 'resume', binding, cwd: tmpdir() })
+    expect(resumed.snapshot).toMatchObject({ model, config: { model: target } })
+  }, { options: { providerQualifiedModels: true } })
+})
 
 test('Hermes reasoning is configurable at creation, in-session, with model changes and after resume', async () => {
   await withFixture('lifecycle', async (fixture, client) => {

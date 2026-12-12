@@ -7,6 +7,7 @@ import { HermesSession, hermesCapabilities } from './session'
 import { supportsHermesGoals } from './goals'
 import { isHermesEffort, validateOptions, type HermesAdapterOptions } from './options'
 export type { HermesAdapterOptions } from './options'
+export { hermesProviderModelId } from './model-selection'
 
 /**
  * Connect SDK clients to a shared Hermes gateway owner. Pass this adapter to createClient, which
@@ -16,6 +17,9 @@ export type { HermesAdapterOptions } from './options'
  */
 export class HermesAdapter implements HarnessAdapter {
   private readonly config: HermesAdapterOptions
+  private explicitProvider = false
+  /** Whether this initialized gateway supports a provider on session creation. */
+  get supportsProviderModels(): boolean { return this.explicitProvider }
   /** Return a copy of the adapter configuration. */
   get options(): HermesAdapterOptions { return copyOptions(this.config) }
   /** Validate and copy configuration without native I/O; invalid options throw INVALID_PARAMS. */
@@ -107,6 +111,7 @@ export class HermesAdapter implements HarnessAdapter {
       this.profileId = description.profileId
       this.editorMcp = description.editorMcp
       this.reasoning = description.createParameters.includes('reasoning')
+      this.explicitProvider = description.createParameters.includes('provider')
       this.goals = await supportsHermesGoals(channel)
       return {
         protocolVersion: 1,

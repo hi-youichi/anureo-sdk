@@ -9,6 +9,7 @@ import { HermesTurn, sessionUsage } from './events'
 import { HermesInteractions } from './interactions'
 import { isHermesEffort, type HermesAdapterOptions } from './options'
 import { hermesGoal } from './goals'
+import { hermesProviderModelId, isHermesProviderModelId, readHermesProviderModelId } from './model-selection'
 
 /** Return a fresh native capability snapshot for HermesAdapter.initialize and each HermesSession. */
 export function hermesCapabilities(reasoning = false, goals = false): Capabilities {
@@ -56,7 +57,8 @@ export class HermesSession implements BackendSession {
   }
   /** Supply OutputSession with the native attachment snapshot, including active turns restored from pending rows. */
   get state(): SessionState {
-    return { binding: this.binding, status: this.disposed ? 'closed' : 'ready', config: { ...(this.model ? { model: this.model } : {}), ...(this.effort ? { effort: this.effort } : {}) }, capabilities: this.capabilities,
+    const selection = this.model && this.provider ? hermesProviderModelId(this.provider, this.model) ?? this.model : this.model
+    return { binding: this.binding, status: this.disposed ? 'closed' : 'ready', config: { ...(selection ? { model: selection } : {}), ...(this.effort ? { effort: this.effort } : {}) }, capabilities: this.capabilities,
       capabilityRevision: 0, activeTurnIds: [...this.turns.values()].filter(value => !value.terminal).map(value => value.id),
       ...(this.model ? { model: this.model } : {}), ...(this.title ? { metadata: { title: this.title } } : {}),
       ...(this.goal ? { goal: this.goal } : {}) }
@@ -197,7 +199,7 @@ export class HermesSession implements BackendSession {
     await this.snapshot(snapshot)
     if (snapshot.running === true) throw new HarnessSdkError('SESSION_BUSY')
     const operation = model !== undefined ? 'model' : 'reasoning'
-    const payload = model !== undefined ? { model, ...(effort !== undefined ? { reasoning: effort } : {}) } : { effort }
+    const payload = model !== undefined ? { ...this.modelParameters(model), ...(effort !== undefined ? { reasoning: effort } : {}) } : { effort }
     const result = object(await this.channel().request('session.mutate', {
       session_id: this.nativeId, request_id: params.requestId,
       expected_revision: integer(snapshot.revision), expected_generation: integer(snapshot.execution_generation),
@@ -210,6 +212,7 @@ export class HermesSession implements BackendSession {
       const info = object(await this.channel().request('session.info', { session_id: this.nativeId }))
       if (info.profile_id !== this.profileId) throw protocolError()
       this.model = identity(info.model)
+      this.provider = this.providerModels ? this.nativeProvider(info) : undefined
       if (this.description?.createParameters.includes('reasoning') && isHermesEffort(info.reasoning_effort)) this.effort = info.reasoning_effort
     } catch { throw new HarnessSdkError('RESULT_UNKNOWN', 'Model mutation was committed but its state could not be read', false, true) }
     const state = this.state
@@ -236,6 +239,7 @@ export class HermesSession implements BackendSession {
   private readonly abort = new AbortController()
   private title?: string
   private model?: string
+  private provider?: string
   private effort?: string
 
   /**
@@ -281,13 +285,29 @@ export class HermesSession implements BackendSession {
         : { type: 'http', name: server.name, url: server.url, headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })) }) }
     }
     if (this.options.toolsets !== undefined) params.toolsets = [...this.options.toolsets]
-    if (this.model !== undefined) params.model = this.model
+    if (this.model !== undefined) Object.assign(params, this.modelParameters(this.model))
     if (this.effort !== undefined) {
       if (!this.description!.createParameters.includes('reasoning')) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
       params.reasoning = this.effort
     }
     if (this.description!.createParameters.includes('client')) params.client = { name: 'anureo-sdk', version: '0.2.0' }
     return params
+  }
+
+  private get providerModels(): boolean {
+    return this.options.providerQualifiedModels === true && this.description?.createParameters.includes('provider') === true
+  }
+
+  private modelParameters(id: string): { model: string; provider?: string } {
+    if (!this.options.providerQualifiedModels || !isHermesProviderModelId(id)) return { model: id }
+    if (!this.providerModels) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
+    const selection = readHermesProviderModelId(id)
+    if (!selection) throw new HarnessSdkError('INVALID_PARAMS')
+    return selection
+  }
+
+  private nativeProvider(info: NativeObject): string | undefined {
+    return typeof info.provider === 'string' && info.provider && info.provider !== 'auto' ? info.provider : undefined
   }
   /** Require local channel setup; connectedness and recovery are checked separately by ready. */
   private channel(): HermesRpc {
@@ -414,6 +434,11 @@ export class HermesSession implements BackendSession {
     this.binding = { ...this.binding, nativeRef: { provider: 'hermes', value: this.nativeId } }
     if (typeof info.title === 'string') this.title = info.title
     if (typeof info.model === 'string') this.model = info.model
+    if (this.providerModels) {
+      const route = typeof info.provider === 'string' ? info : object(await this.channel().request('session.info', { session_id: this.nativeId }))
+      if (route.profile_id !== undefined && route.profile_id !== this.profileId) throw protocolError()
+      this.provider = this.nativeProvider(route)
+    }
     if (this.description?.createParameters.includes('reasoning') && isHermesEffort(info.reasoning_effort)) this.effort = info.reasoning_effort
     for (const value of array(snapshot.pending)) {
       await this.associatePending(value)
@@ -440,9 +465,11 @@ export class HermesSession implements BackendSession {
         if (Object.hasOwn(control, 'goal')) await this.publishGoal(hermesGoal(control.goal, this.lastObservedTurn))
         break
       }
-      case 'session.info':
-        if (typeof payload.model === 'string' && payload.model !== this.model || this.description?.createParameters.includes('reasoning') && isHermesEffort(payload.reasoning_effort) && payload.reasoning_effort !== this.effort) {
+      case 'session.info': {
+        const provider = this.providerModels && typeof payload.provider === 'string' ? this.nativeProvider(payload) : this.provider
+        if (typeof payload.model === 'string' && payload.model !== this.model || provider !== this.provider || this.description?.createParameters.includes('reasoning') && isHermesEffort(payload.reasoning_effort) && payload.reasoning_effort !== this.effort) {
           if (typeof payload.model === 'string') this.model = payload.model
+          this.provider = provider
           if (this.description?.createParameters.includes('reasoning') && isHermesEffort(payload.reasoning_effort)) this.effort = payload.reasoning_effort
           await this.sink.emit({ type: 'session/state', payload: this.state })
         }
@@ -452,6 +479,7 @@ export class HermesSession implements BackendSession {
           await this.sink.emit({ type: 'session/metadata', payload: { title: payload.title } })
         }
         break
+      }
       case 'approval.request':
       case 'clarify.request':
         await this.interactions.prompt({ ...payload, kind: event.type === 'approval.request' ? 'approval' : 'clarify' }, event.authority_epoch ?? this.description!.epoch)

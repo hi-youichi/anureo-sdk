@@ -195,7 +195,7 @@ async function dispatchRequest(socket, method, params) {
   if (method === 'runtime.describe' && scenario === 'describe-hang') return NO_REPLY
   if (method === 'runtime.describe') return { instance_id: instance, profile_id: 'fake-profile', authority_epoch: epoch,
     capabilities: scenario === 'old-contract' ? [] : ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', ...(scenario === 'mcp' ? ['acp-session-mcp-v1'] : [])],
-    session_create: { sources: ['tool', ...(scenario === 'mcp' ? ['acp'] : [])], parameters: ['request_id', 'source', 'cwd', 'model', 'client', ...(scenario === 'no-reasoning' ? [] : ['reasoning']), ...(scenario === 'mcp' ? ['editor'] : []), ...(scenario === 'no-toolsets' ? [] : ['toolsets'])] } }
+    session_create: { sources: ['tool', ...(scenario === 'mcp' ? ['acp'] : [])], parameters: ['request_id', 'source', 'cwd', 'model', 'client', ...(scenario === 'provider-models' ? ['provider'] : []), ...(scenario === 'no-reasoning' ? [] : ['reasoning']), ...(scenario === 'mcp' ? ['editor'] : []), ...(scenario === 'no-toolsets' ? [] : ['toolsets'])] } }
   if (method === 'session.create') return createSession(socket, params)
   if (['goal', 'goal-ack-lost'].includes(scenario) && ['session.control.read', 'command.dispatch'].includes(method)) {
     if (!params.session_id) throw 'invalid_params'
@@ -225,9 +225,13 @@ async function dispatchRequest(socket, method, params) {
     if (model === 'refused') throw 'model_refused'
     if (model === 'expensive') return { session_id: session.id, operation: 'model', status: 'confirmation_required' }
     session.model = model === 'alias' ? 'resolved-model' : model
+    if (scenario === 'provider-models') {
+      if (!params.payload.provider) throw 'missing_provider'
+      session.provider = params.payload.provider
+    }
     return { session_id: session.id, operation: 'model', revision: session.generation }
   }
-  if (method === 'session.info') return { profile_id: 'fake-profile', model: session.model ?? 'fake-model', reasoning_effort: session.effort ?? 'medium' }
+  if (method === 'session.info') return { profile_id: 'fake-profile', model: session.model ?? 'fake-model', provider: session.provider, reasoning_effort: session.effort ?? 'medium' }
   if (method === 'session.resume') {
     session.viewers.add(socket); socket.data.session = session
     if (socket.data.replay) for (const event of session.events.filter(e => e.seq > socket.data.replay.sequence)) send(socket, { jsonrpc: '2.0', method: 'event', params: event })
@@ -260,6 +264,10 @@ function createSession(socket, params) {
     session = { id: `session-${++creates}`, seq: 0, replay: 'replay-1', generation: 0, queue: [], active: null, events: [], rows: new Map(), viewers: new Set(), prompts: new Map(), requests: new Map() }
     sessions.set(session.id, session); createIds.set(params.request_id, session)
     session.effort = params.reasoning
+    if (scenario === 'provider-models') {
+      session.model = params.model
+      session.provider = params.provider ?? 'qwen9b-do'
+    }
     session.mcpServers = params.editor?.mcp_servers
   }
   session.viewers.add(socket); socket.data.session = session; return snapshot(session, socket)

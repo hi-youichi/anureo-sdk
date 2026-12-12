@@ -8,6 +8,8 @@ export const DEFAULT_TIMEOUT_MS = 30_000
  * zero-enabled recovery settings below. Millisecond values must fit a signed 32-bit timer.
  */
 export interface HermesAdapterOptions {
+  /** Use provider-qualified model IDs in session config when the gateway supports explicit routing. */
+  providerQualifiedModels?: boolean
   /** Enable the optional SDK MCP output bridge on new sessions (default true).
    * Disable when persistent native sessions must outlive the observing client's bridge. */
   outputBridge?: boolean
@@ -67,6 +69,7 @@ export interface HermesAdapterOptions {
 export function validateOptions(options: HermesAdapterOptions): string[] {
   if (options === null) return ['options must be an object']
   const issues: string[] = []
+  if (options.providerQualifiedModels !== undefined && typeof options.providerQualifiedModels !== 'boolean') issues.push('providerQualifiedModels must be a boolean')
   if (options.outputBridge !== undefined && typeof options.outputBridge !== 'boolean') issues.push('outputBridge must be a boolean')
   for (const key of ['timeoutMs', 'maxFrameBytes', 'maxBufferedBytes', 'maxEvents', 'maxPending',
     'maxInteractions', 'maxExecutions', 'maxSubmissions', 'reconnectAttempts', 'reconnectDelayMs',

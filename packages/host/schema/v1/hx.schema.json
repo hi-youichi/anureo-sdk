@@ -622,6 +622,15 @@
       ],
       "additionalProperties": false
     },
+    "ModelCatalogProvider": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "HxHarnessModelsResult": {
       "type": "object",
       "properties": {
@@ -638,6 +647,9 @@
                 "type": "string",
                 "minLength": 1
               },
+              "modelProvider": { "$ref": "#/$defs/ModelCatalogProvider" },
+              "disabled": { "type": "boolean" },
+              "disabledReason": { "enum": ["authentication-required", "model-unavailable"] },
               "isDefault": {
                 "type": "boolean",
                 "description": "The runtime's default model (resolved from a native default alias)."
@@ -2887,6 +2899,9 @@
                 "type": "string",
                 "minLength": 1
               },
+              "modelProvider": { "$ref": "#/$defs/ModelCatalogProvider" },
+              "disabled": { "type": "boolean" },
+              "disabledReason": { "enum": ["authentication-required", "model-unavailable"] },
               "isDefault": {
                 "type": "boolean",
                 "description": "The runtime's default model (resolved from a native default alias)."

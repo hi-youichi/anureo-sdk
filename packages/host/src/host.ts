@@ -830,7 +830,10 @@ export class HarnessHost {
     let result:OperationResult;
     try{
           const live=this.requireLive(id).session;
-      const modelChanged=this.store.session(id).model!==item.modelSnapshot,capturedConfig={...item.configSnapshot,...(modelChanged&&item.modelSnapshot?{model:item.modelSnapshot}:{})},currentConfig=this.store.session(id).config;
+      const modelChanged=this.store.session(id).model!==item.modelSnapshot;
+      // Hermes exposes a display model and keeps the exact provider route in config.model.
+      const capturedModel=record.adapterId==="hermes"&&typeof item.configSnapshot.model==="string"?item.configSnapshot.model:item.modelSnapshot;
+      const capturedConfig={...item.configSnapshot,...(modelChanged&&capturedModel?{model:capturedModel}:{})},currentConfig=this.store.session(id).config;
       if(Object.keys(currentConfig).some(key=>!(key in capturedConfig)))throw new HostError("QUEUE_CONFIG_CHANGED","The captured configuration cannot be restored by a patch; explicitly edit the queued item to capture the current settings");
       if(this.store.digest(currentConfig)!==this.store.digest(capturedConfig)||modelChanged){
         const state=await live.request("session/config/set",{requestId:randomUUID(),sessionId:id,patch:capturedConfig});
@@ -991,8 +994,15 @@ export class HarnessHost {
   }
   private installLive(record:SessionRecord,live:LiveSession):void {
     this.store.clearEvidence(record.id,record.bindingGeneration??1,"session");
-    record.binding={...live.session.binding};record.status="ready";record.capabilities=this.redactor(record.id).capabilities(live.session.capabilities);record.capabilityRevision=record.capabilityRevision??1;this.store.saveSession(record);
-    const nativeGoal=live.session.snapshot.goal;
+    const snapshot=live.session.snapshot,redactor=this.redactor(record.id);
+    if(record.adapterId==="hermes"&&snapshot.model&&typeof snapshot.config.model==="string"){
+      // The native snapshot is authoritative before Hermes publishes its first live state event.
+      const state=redactor.state(snapshot);
+      record.model=state.model;
+      if(typeof state.config.model==="string")record.config={...record.config,model:state.config.model};
+    }
+    record.binding={...live.session.binding};record.status="ready";record.capabilities=redactor.capabilities(live.session.capabilities);record.capabilityRevision=record.capabilityRevision??1;this.store.saveSession(record);
+    const nativeGoal=snapshot.goal;
     const prior=record.goal?.goal;
     const goal=nativeGoal?.goal?.status==="complete"&&prior?.status==="complete"&&prior.objective===nativeGoal.goal.objective
       &&prior.createdAt===nativeGoal.goal.createdAt&&typeof prior.completionTurnId==="string"&&!nativeGoal.goal.completionTurnId
