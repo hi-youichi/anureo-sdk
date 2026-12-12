@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { createClaudeCatalogSession } from './index'
+import { createClaudeAdapter, createClaudeCatalogSession } from './index'
 import type { ClaudeQuery } from './options'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -160,4 +160,15 @@ test('a refresh failure awaits cleanup and surfaces a native return failure befo
     expect({ closes, returns }).toEqual({ closes: 1, returns: 1 })
     expect((await session.listModels())[0]?.value).toBe('model-2')
   } finally { await session.dispose() }
+})
+
+test('catalog and one-shot discovery launch in the configured cwd instead of the process directory', async () => {
+  const cwd = join(tmpdir(), 'claude catalog configured cwd')
+  const seen: Array<string | undefined> = []
+  const stream = { supportedModels: async () => [], close: () => {} } as unknown as ClaudeQuery
+  const session = createClaudeCatalogSession({ cwd, queryFactory: ({ options }) => { seen.push(options?.cwd); return stream } })
+  try { await session.prepare() } finally { await session.dispose() }
+  const adapter = createClaudeAdapter({ cwd, queryFactory: ({ options }) => { seen.push(options?.cwd); return stream } })
+  try { await adapter.listModels() } finally { await adapter.dispose() }
+  expect(seen).toEqual([cwd, cwd])
 })

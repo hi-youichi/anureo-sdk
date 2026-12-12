@@ -336,3 +336,14 @@ test('the native correlation window rejects excess input before silently losing 
     expect(f.native.interruptCalls).toBe(0);
   } finally { abort.abort(); await f.dispose(); }
 });
+
+test('a native keepalive ping is not execution evidence for a pending input', async () => {
+  const f = await fixture();
+  try {
+    const empty = observe(f.session.submit({ input: 'hook ends input' })); await f.native.received(1);
+    await f.native.send({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'ping' } });
+    await f.native.result([f.native.inputUuid(0)], '', { num_turns: 0 });
+    await expect(empty).rejects.toMatchObject({ code: 'NATIVE_INPUT_NOT_EXECUTED' });
+    expect(f.events.filter(e => e.type.startsWith('turn/'))).toHaveLength(0);
+  } finally { await f.dispose(); }
+});

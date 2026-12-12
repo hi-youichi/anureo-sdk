@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { InMemorySessionStore, type SDKMessage, type SDKUserMessage, type SessionMessage } from '@anthropic-ai/claude-agent-sdk';
-import { BoundedEventQueue, createClient, HarnessSdkError } from '@anureo/sdk';
+import { BoundedEventQueue, createClient, HarnessSdkError, type SessionEventSink } from '@anureo/sdk';
 import { createClaudeAdapter, type ClaudeAdapterOptions, type ClaudeQuery } from './index';
 
 function deferred() {
@@ -135,4 +135,30 @@ test('disposing Claude during a boundary lookup cannot create a replacement quer
     expect(f.queries).toHaveLength(1);
     expect(f.queries[0]!.closed).toBe(1);
   } finally { releaseLookup.resolve(); await f.client.dispose(); }
+});
+
+test('a Claude revert whose replacement query cannot start latches the failure on the backend session', async () => {
+  // Drive the adapter directly: through a client, core's recovery handling would mask the backend state.
+  let launches = 0;
+  const adapter = createClaudeAdapter({ sessionStore: new InMemorySessionStore(), getSessionMessages: async () => history, queryFactory: ({ prompt }) => {
+    if (typeof prompt === 'string') throw new Error('Expected streaming input');
+    if (++launches > 1) throw new Error('private launch failure');
+    const output = new BoundedEventQueue<SDKMessage>();
+    return {
+      [Symbol.asyncIterator]: () => output[Symbol.asyncIterator](),
+      close: () => output.end(), interrupt: async () => undefined,
+      setModel: async () => {}, setPermissionMode: async () => {}, setMaxThinkingTokens: async () => {}, applyFlagSettings: async () => {},
+      supportedModels: async () => [], rewindFiles: async () => ({ canRewind: true }),
+    } satisfies ClaudeQuery;
+  } });
+  const sink: SessionEventSink = {
+    emit: async () => {}, tryEmit: () => true, bindSubmission: async () => {},
+    requestInteraction: async () => { throw new Error('Unexpected interaction'); }, resolveInteraction: async () => {}, fail: async () => {},
+  };
+  const backend = await adapter.openSession({ requestId: 'open', mode: 'new', binding: { sessionId: 's', adapterId: 'claude', runtimeConfigId: 'r' }, cwd: process.cwd() }, sink);
+  try {
+    await expect(backend.execute('session/revert', { requestId: 'revert', sessionId: 's', scope: 'conversation', boundary: { turnId: 'historical-turn', nativeTurnId: 'historical', relation: 'before' } })).rejects.toMatchObject({ code: 'CLAUDE_REVERT_FAILED' });
+    // The retired query must not be reused: later requests report why the session cannot run.
+    await expect(backend.execute('input/submit', { requestId: 'input', sessionId: 's', submissionId: 'sub', input: [{ type: 'text', text: 'after failed revert' }], delivery: 'native' })).rejects.toMatchObject({ code: 'CLAUDE_REVERT_FAILED' });
+  } finally { await adapter.dispose(); }
 });

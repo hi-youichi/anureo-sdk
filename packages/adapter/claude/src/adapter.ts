@@ -74,10 +74,10 @@ export class ClaudeNativeAdapter implements HarnessAdapter {
       throw cause;
     }
   }
-  /** Read model metadata with a one-shot query using cwd, which defaults to process.cwd().
+  /** Read model metadata with a one-shot query using cwd, which defaults to options.cwd, then process.cwd().
    * The adapter supplies an empty input stream and closes the query after discovery. Startup,
    * discovery and close failures reject, with a close failure taking precedence over discovery. */
-  async listModels(cwd = process.cwd()): Promise<Awaited<ReturnType<Query["supportedModels"]>>> {
+  async listModels(cwd = this.options.cwd ?? process.cwd()): Promise<Awaited<ReturnType<Query["supportedModels"]>>> {
     const input = new BoundedEventQueue<SDKUserMessage>();
     const stream = (this.options.queryFactory ?? query)({ prompt: input, options: this.queryOptions(cwd) });
     try { return await stream.supportedModels(); } finally { input.end(); stream.close(); }
@@ -269,7 +269,7 @@ export class ClaudeBackendSession implements BackendSession {
     finally { this.configOperations--; }
   }
   private release?: Promise<void>;
-  private readonly nativeInputs = new Map<string, { submissionId: string; turnId?: string }>();
+  private readonly nativeInputs = new Map<string, { submissionId: string; turnId?: string; steerTarget?: string }>();
   private query?: ClaudeQuery;
   private pumping?: Promise<void>;
   private readonly queryReleases = new WeakMap<ClaudeQuery, Promise<void>>();
@@ -454,7 +454,7 @@ export class ClaudeBackendSession implements BackendSession {
   private async beginExecution(userUuid: string = randomUUID()): Promise<ActiveTurn> {
     if (!this.active) {
       this.queryMode = "resume";
-      this.active = { id: randomUUID(), userUuid, consumed: new Set(), output: new Map(), stoppedTools: new Map(), blockCounts: new Map() };
+      this.active = { id: randomUUID(), userUuid, consumed: new Set(), output: new Map(), stoppedTools: new Map(), blockCounts: new Map(), streamMessageIds: new Map() };
       await this.sink.emit({ type: 'turn/started', payload: { turnId: this.active.id } });
     }
     return this.active;
@@ -471,7 +471,10 @@ export class ClaudeBackendSession implements BackendSession {
     const mainReply = !value.parent_tool_use_id && (message.type === 'assistant' || message.type === 'stream_event' || message.type === 'result');
     const uuids = Array.isArray(value.user_message_uuids) ? value.user_message_uuids.filter((id): id is string => typeof id === 'string') : str(value.user_message_uuid) ? [String(value.user_message_uuid)] : [];
     const matchesPendingInput = uuids.some(id => this.nativeInputs.has(id));
-    const hasNonterminalEvidence = this.nativeInputs.size > 0 && message.type !== 'result';
+    const isPing = message.type === 'stream_event' && record(message.event).type === 'ping';
+    // A keepalive is not execution evidence even while inputs wait, so it neither starts a turn nor surfaces as a notice.
+    if (isPing && !this.active) return;
+    const hasNonterminalEvidence = this.nativeInputs.size > 0 && message.type !== 'result' && !isPing;
     // A message UUID is input identity. New UUID echoes inside an active native
     // loop bind additional inputs to that loop; they never create another turn.
     // Claude also runs turns in response to background-task notifications. These
@@ -641,7 +644,12 @@ export class ClaudeBackendSession implements BackendSession {
       if (!pending.turnId) {
         pending.turnId = execution.id; execution.consumed.add(id); this.turns[id] = execution.id;
         changed = true;
-        await this.sink.bindSubmission(pending.submissionId, execution.id);
+        if (pending.steerTarget && pending.steerTarget !== execution.id) {
+          // Claude cannot match a steer to a turn natively: if the target finished before the CLI read the
+          // input, it already runs as a new execution. The steer result bound the submission to its target,
+          // and rebinding it elsewhere would fail the session, so keep that binding and surface the outcome.
+          await this.sink.emit({ type: 'notice', payload: { severity: 'warning', code: 'CLAUDE_STEER_TARGET_ENDED', message: 'Steered input started a new turn because its target turn had already ended' } }, { turnId: execution.id });
+        } else await this.sink.bindSubmission(pending.submissionId, execution.id);
       }
     }
     if (changed) await this.rememberTurnMap();
@@ -724,9 +732,16 @@ export class ClaudeBackendSession implements BackendSession {
    * mapMessage calls only with an active turn; sink rejection propagates to the query pump. */
   private async streamEvent(event: Record<string, unknown>, parentToolUseId: string | undefined, active: ActiveTurn): Promise<void> {
     const type = event.type;
-    if (type === "message_start") { active.streamMessageId = str(record(event.message).id); return; }
+    // Concurrent subagents and the main loop each stream their own API message; key the identity by
+    // parent tool so one message_start cannot redirect another stream's blocks.
+    const streamKey = parentToolUseId ?? "";
+    if (type === "message_start") {
+      const messageId = str(record(event.message).id);
+      if (messageId) active.streamMessageIds.set(streamKey, messageId); else active.streamMessageIds.delete(streamKey);
+      return;
+    }
     const index = typeof event.index === "number" ? event.index : 0;
-    const id = `${active.streamMessageId ?? active.userUuid}:${index}`;
+    const id = `${active.streamMessageIds.get(streamKey) ?? active.userUuid}:${index}`;
     if (type === "content_block_start") {
       const block = record(event.content_block);
       const blockId = str(block.id) ?? id;
@@ -783,7 +798,8 @@ export class ClaudeBackendSession implements BackendSession {
     // A native tool permission request is execution evidence even when the SDK
     // callback arrives before its assistant message. Binding still waits for UUID evidence.
     if (!this.active && this.nativeInputs.size) await this.beginExecution();
-    const turnId = this.active?.id;
+    // A background subagent can outlive its spawning turn; its requests belong to that turn.
+    const turnId = this.active?.id ?? this.subagentTurnId(details.agentID);
     if (!turnId) return { behavior: "deny", message: "No active AHP turn" };
     const rawQuestions = Array.isArray(input.questions) ? input.questions.map(record) : [];
     const isUserQuestionRequest = toolName === "AskUserQuestion" && rawQuestions.length > 0 && rawQuestions.every((question): question is Record<string, unknown> & { question: string } => typeof question.question === "string");
@@ -819,6 +835,16 @@ export class ClaudeBackendSession implements BackendSession {
         else finish({ behavior: "deny", message: "Invalid response" });
       },
     });
+  }
+  /** Find the turn that spawned a still-running subagent for a native callback arriving with no active
+   * execution. Prefer the callback's own agent identity; otherwise attribute it to the most recently
+   * started task, since the native callback does not say which background task raised it. */
+  private subagentTurnId(agentId?: string): string | undefined {
+    const exact = agentId ? this.subagentTasks.get(agentId) : undefined;
+    if (exact) return exact.turnId;
+    let latest: string | undefined;
+    for (const task of this.subagentTasks.values()) latest = task.turnId;
+    return latest;
   }
   /** Build stable qN question identities for permissionRequest so answers map back to native text. */
   private createUserQuestionRequest(turnId: string, toolUseId: string, rawQuestions: Array<Record<string, unknown> & { question: string }>): InteractionRequested {
@@ -913,7 +939,8 @@ export class ClaudeBackendSession implements BackendSession {
         resolve(result);
       };
       const abort = () => {
-        void this.sink.resolveInteraction({ interactionId, outcome: "expired", reason: "native_cancelled" });
+        // Publication can reject; nothing awaits this native abort, so it must not become unhandled.
+        void this.sink.resolveInteraction({ interactionId, outcome: "expired", reason: "native_cancelled" }).catch(() => {});
         finish(cancelled);
       };
       signal.addEventListener("abort", abort, { once: true });
@@ -1022,25 +1049,38 @@ export class ClaudeBackendSession implements BackendSession {
     const native = point.uuid ? await this.forkTranscript(this.nativeId, point.uuid) : { sessionId: randomUUID() };
     if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
     this.endQueryInput();
-    await this.releaseQuery(query);
-    await this.pumping;
-    if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
-    this.binding = { ...this.binding, nativeRef: { provider: 'claude', value: native.sessionId } };
-    await this.rememberTurnMap();
-    await this.startQuery({ mode: point.uuid ? "resume" : "fresh" }); await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
+    try {
+      await this.releaseQuery(query);
+      await this.pumping;
+      if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
+      this.binding = { ...this.binding, nativeRef: { provider: 'claude', value: native.sessionId } };
+      await this.rememberTurnMap();
+      await this.startQuery({ mode: point.uuid ? "resume" : "fresh" });
+    } catch (cause) {
+      // The old query is already retired, so no usable query remains. Latch the failure like an output
+      // format replacement does; otherwise later inputs would be pushed into a closed queue.
+      if (!this.closed) {
+        const error = sdkError(cause, 'CLAUDE_REVERT_FAILED');
+        this.queryFailure = new HarnessSdkError(error.code, error.message, false, false, error.details);
+      }
+      throw cause;
+    }
+    await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
   }
   /** Steer the active execution by enqueueing native input at the next boundary of the running loop.
    * Claude has no native turn match, so the target is checked against the active execution before
-   * enqueueing and a stale target rejects definitively without touching the query. The input keeps
+   * enqueueing and a stale target rejects definitively without touching the query. A target that ends
+   * after that check but before the CLI reads the input cannot be detected in advance; the input then
+   * runs as a new turn and a CLAUDE_STEER_TARGET_ENDED notice is published. The input keeps
    * the running output format, so steering never counts as a format change. */
   private async steer(params: AhpRequestMap['turn/steer'], query: ClaudeQuery): Promise<AhpResultMap['turn/steer']> {
     if (!this.active || this.active.id !== params.expectedTurnId) throw new HarnessSdkError('TURN_MISMATCH', 'Claude steer target is not the active Turn');
-    await this.submitInput({ requestId: params.requestId, sessionId: params.sessionId, submissionId: params.submissionId, input: params.input, delivery: 'native', outputSchema: this.outputSchema?.schema } as AhpRequestMap['input/submit'], query);
+    await this.submitInput({ requestId: params.requestId, sessionId: params.sessionId, submissionId: params.submissionId, input: params.input, delivery: 'native', outputSchema: this.outputSchema?.schema } as AhpRequestMap['input/submit'], query, params.expectedTurnId);
     return { submissionId: params.submissionId, turnId: params.expectedTurnId, accepted: true };
   }
   /** Admit execute's bounded input and enqueue native content, returning a dispatch receipt.
    * Changed schemas replace an idle query first; rejection never retries or replays the new input. */
-  private async submitInput(start: AhpRequestMap['input/submit'], query: ClaudeQuery): Promise<AhpResultMap['input/submit']> {
+  private async submitInput(start: AhpRequestMap['input/submit'], query: ClaudeQuery, steerTarget?: string): Promise<AhpResultMap['input/submit']> {
     if (this.closed || !this.input) throw new HarnessSdkError('SESSION_CLOSED');
     if (this.reverting) throw new HarnessSdkError('SESSION_BUSY', 'Claude input cannot be submitted during revert');
     // Native association echoes are bounded to 64 UUIDs. Do not admit more
@@ -1058,7 +1098,7 @@ export class ClaudeBackendSession implements BackendSession {
       if (this.queryFailure) throw this.queryFailure;
       if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
       const userUuid = randomUUID();
-      this.nativeInputs.set(userUuid, { submissionId: start.submissionId });
+      this.nativeInputs.set(userUuid, { submissionId: start.submissionId, ...(steerTarget ? { steerTarget } : {}) });
       try {
         this.input!.push({ type: 'user', uuid: userUuid, session_id: this.nativeId,
           message: { role: 'user', content: nativeContent }, parent_tool_use_id: null,
@@ -1295,5 +1335,5 @@ type QueryStart = { mode: "fresh" | "resume" };
 type NativeElicitation = NonNullable<Options["onElicitation"]>;
 
 /** Execution output and input associations that completeTurn reads before clearing the active slot. */
-interface ActiveTurn { id: string; userUuid: string; consumed: Set<string>; output: Map<string, Item>; stoppedTools: Map<string, "declined" | "interrupted">; streamMessageId?: string; blockCounts: Map<string, number>; apiError?: Extract<SDKMessage, { type: 'assistant' }>['error'] }
+interface ActiveTurn { id: string; userUuid: string; consumed: Set<string>; output: Map<string, Item>; stoppedTools: Map<string, "declined" | "interrupted">; streamMessageIds: Map<string, string>; blockCounts: Map<string, number>; apiError?: Extract<SDKMessage, { type: 'assistant' }>['error'] }
 interface SubagentTask { turnId: string; item: Extract<Item, { type: "subagent" }> }

@@ -7,7 +7,7 @@ import type { ClaudeAdapterOptions, ClaudeQuery } from './options'
 
 /** Create a reusable catalog for discovering Claude models without submitting prompts.
  * Construction retains the adapter launch configuration. When a probe opens a query, it uses
- * the current working directory and disables session persistence and file checkpoints.
+ * options.cwd, or the current working directory when omitted, and disables session persistence and file checkpoints.
  * Await dispose when finished with the catalog. Aborting an active probe requests disposal of
  * the shared connection and can affect concurrent callers. Pass a signal to request cancellation.
  * Deadline enforcement belongs to the caller even when timeoutMs is supplied.
@@ -108,7 +108,7 @@ export function createClaudeCatalogSession(options: ClaudeAdapterOptions) {
     stream = (options.queryFactory ?? query)({
       prompt: input!,
       options: {
-        ...adapter.queryOptions(process.cwd()),
+        ...adapter.queryOptions(options.cwd ?? process.cwd()),
         persistSession: false,
         sessionStore: undefined,
         enableFileCheckpointing: false,

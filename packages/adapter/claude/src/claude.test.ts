@@ -1007,3 +1007,87 @@ test('an interrupted goal execution leaves the goal set for the user to clear', 
     await session.close();
   } finally { await client.dispose(); }
 });
+
+test("concurrent subagent and main streams keep separate message identities", async () => {
+  const { runtime, session } = await setup({}, async (_, stream) => {
+    const frame = (parent: string | null, event: Record<string, unknown>) => stream.emit({ type: "stream_event", parent_tool_use_id: parent, event });
+    await frame(null, { type: "message_start", message: { id: "main" } });
+    await frame("agent-a", { type: "message_start", message: { id: "child-a" } });
+    await frame(null, { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    await frame("agent-a", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    await frame(null, { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "main text" } });
+    await frame("agent-a", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "child text" } });
+    await stream.text("main text", "main"); await stream.result("main text");
+  });
+  try {
+    const { events } = await submitAndCollect(session);
+    expect(events.flatMap(event => event.type === "item/started" ? [event.payload.item.id] : [])).toEqual(["main:0", "child-a:0"]);
+    expect(events.flatMap(event => event.type === "item/delta" ? [[event.payload.itemId, (event.payload as { text?: string }).text]] : [])).toEqual([["main:0", "main text"], ["child-a:0", "child text"]]);
+  } finally { await runtime.dispose(); }
+});
+
+test("a background subagent permission request after its spawning turn is routed to that turn", async () => {
+  const { runtime, session, queries } = await setup({}, async (_, stream) => {
+    await stream.text("Launching");
+    await stream.emit({ type: "system", subtype: "task_started", task_type: "local_agent", task_id: "alpha", tool_use_id: "agent-alpha", description: "Read alpha", is_backgrounded: true });
+    await stream.result("Running");
+  });
+  const reader = readerFor(session);
+  try {
+    const details = (toolUseID: string, agentID?: string) => ({ signal: new AbortController().signal, toolUseID, requestId: `native-${toolUseID}`, ...(agentID ? { agentID } : {}) });
+    // With no execution and no running subagent there is nothing to attribute the request to.
+    expect(await queries[0]!.options.canUseTool!("Bash", { command: "fixture" }, details("orphan"))).toMatchObject({ behavior: "deny", message: "No active AHP turn" });
+    const launch = await session.submit({ input: "Read in the background" });
+    await launch.result();
+    const permission = queries[0]!.options.canUseTool!("Bash", { command: "fixture" }, details("bg-bash", "alpha"));
+    // Race the callback itself so a regression to an immediate denial fails here instead of hanging.
+    const request = await Promise.race([readThroughEvent(reader, "interaction/requested"), permission]);
+    expect(request).toMatchObject({ type: "interaction/requested", payload: { interactionId: "bg-bash", turnId: launch.id } });
+    await session.request("interaction/respond", { requestId: "bg", sessionId: session.id, interactionId: "bg-bash", response: { kind: "approval", optionId: "allow-once" } });
+    expect(await permission).toMatchObject({ behavior: "allow" });
+  } finally { await reader.return?.(); await runtime.dispose(); }
+});
+
+test("a steered input that outlives its target turn runs as a new turn and says so", async () => {
+  let firstUuid: string | undefined, calls = 0;
+  const { runtime, session } = await setup({}, async (_, stream) => {
+    if (++calls === 1) { firstUuid = stream.current!.uuid; await stream.text("working"); return; }
+    // The target ends before the CLI reads the steer, which then starts its own execution.
+    await stream.emit({ type: "result", subtype: "success", is_error: false, result: "first done", user_message_uuid: firstUuid, uuid: "result-1", session_id: stream.current?.session_id, usage: {} });
+    await stream.text("second", "second"); await stream.result("second done");
+  });
+  try {
+    const submission = await submitAndYield(session);
+    const targetTurn = submission.requireTurnId();
+    await session.request("turn/steer", { requestId: "steer", sessionId: "s", submissionId: "steer-input", expectedTurnId: targetTurn, input: [{ type: "text", text: "late" }] });
+    const events = [...await collect(session), ...await collect(session)];
+    const notice = events.find(event => event.type === "notice" && event.payload.code === "CLAUDE_STEER_TARGET_ENDED");
+    expect(notice).toMatchObject({ turnId: expect.any(String), payload: { severity: "warning" } });
+    expect(notice?.turnId).not.toBe(targetTurn);
+  } finally { await runtime.dispose(); }
+});
+
+test("a failed settlement report for a native-aborted permission is not an unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (cause: unknown) => { unhandled.push(cause); };
+  (process as unknown as NodeJS.EventEmitter).on("unhandledRejection", onUnhandled);
+  const fake = factory(async (_, stream) => { await stream.text("working"); });
+  const adapter = createClaudeAdapter({ queryFactory: fake.queryFactory });
+  const sink: SessionEventSink = {
+    emit: async () => {}, tryEmit: () => true, bindSubmission: async () => {},
+    requestInteraction: () => new Promise(() => {}),
+    resolveInteraction: async () => { throw new Error("publication failed"); },
+    fail: async () => {},
+  };
+  const backend = await adapter.openSession(OPEN, sink);
+  try {
+    await backend.execute("input/submit", { requestId: "input", sessionId: "s", submissionId: "sub", input: [{ type: "text", text: "go" }], delivery: "native" });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const controller = new AbortController();
+    void fake.queries[0]!.options.canUseTool!("Bash", { command: "fixture" }, { signal: controller.signal, toolUseID: "aborted", requestId: "native-aborted" });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    controller.abort();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(unhandled).toEqual([]);
+  } finally { (process as unknown as NodeJS.EventEmitter).off("unhandledRejection", onUnhandled); await adapter.dispose(); }
+});
