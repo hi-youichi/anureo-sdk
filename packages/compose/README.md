@@ -209,6 +209,38 @@ starting work. `snapshot()` and `subscribe()` expose run and node states, while
 `readNodeOutputs(id)` reads a successful node's port values. Unsubscribe when
 the observer is finished. The final result awaits every dispatched handler.
 
+### Constants and text blocks
+
+A binding value is a JSON literal, a workflow parameter, or a constant. Declare
+constants after the imports and before `workflow`. A constant holds any JSON
+literal and is inlined at each use, so it appears in the plan as a literal binding
+and is checked against the port type. Constant and parameter names share one
+namespace, and a duplicate is `DSL_DUPLICATE_CONST`.
+
+A `"""` text block is a string literal that may span lines. Its content is
+verbatim, with no escapes, and line endings become `
+`. A line break right after
+the opening `"""` is dropped. When the closing `"""` is alone on its line, the
+break before it is dropped and its indentation is stripped from every line, so
+nested source stays readable. A line indented less than the closing `"""` is
+`DSL_INVALID_LITERAL`. A block cannot contain `"""`. Use a JSON string with `\"`
+escapes for that case.
+
+```
+const TASK = """
+  Summarize the document.
+    - Cite line numbers.
+  """
+
+workflow main(): Text {
+  step answer = agent respond(task: TASK)
+  return answer.text
+}
+```
+
+Constants are not expressions: they cannot reference other constants or appear
+inside an array or object literal.
+
 ### Importing workflows
 
 A workflow file can import other workflow files and call them as steps. An import

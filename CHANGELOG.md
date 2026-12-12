@@ -6,6 +6,11 @@ and versions follow [SemVer](https://semver.org/spec/v2.0.0.html). During the
 0.x line, minor versions may include breaking changes; such entries are
 marked **BREAKING**.
 
+## [Unreleased]
+
+- Add `const NAME = <literal>` declarations to the Workflow DSL, usable as step binding values.
+- Add `"""` multi-line text blocks to the Workflow DSL, with closing-delimiter indentation stripping.
+
 ## [0.3.25] - 2026-12-11
 
 - Add `createGrokBuildAcpAdapter()` to `@anureo/adapter-acp` and `--harness grok` to the CLI, driving Grok Build over standard ACP.

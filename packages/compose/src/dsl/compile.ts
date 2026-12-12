@@ -141,6 +141,12 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
     inputs.set(name.text, { id: name.text, type: typeNamed(type), required: true })
   }
   const returnType = typeNamed(ast.output)
+  const constants = new Map<string, Parsed['consts'][number]>()
+  for (const constant of ast.consts) {
+    const first = constants.get(constant.name.text)?.name ?? inputSpans.get(constant.name.text)
+    if (first) report('DSL_DUPLICATE_CONST', `'${constant.name.text}' is already declared as an input or constant.`, constant.name, first)
+    constants.set(constant.name.text, constant)
+  }
 
   for (const step of ast.steps) {
     const first = steps.get(step.id.text)
@@ -193,11 +199,17 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
   for (const step of ast.steps) {
     for (const binding of step.bindings) {
       const to = endpoint({ node: step.id, port: binding.port }, 'inputs')
+      // A name is a constant when declared, otherwise a workflow input. Constants behave as inline literals.
+      const value = binding.value
+      const constant = 'name' in value ? constants.get(value.name.text) : undefined
+      const literal = constant
+        ? { value: constant.value, span: (value as { name: SourceSpan }).name }
+        : 'literal' in value ? { value: value.literal, span: value.span } : undefined
       let from: PlanBinding['from']
-      if ('name' in binding.value) {
-        const name = binding.value.name
+      if (!literal) {
+        const { name } = value as Extract<typeof value, { name: unknown }>
         const parameter = inputs.get(name.text)
-        if (!parameter) report('DSL_UNKNOWN_INPUT', `Unknown input '${name.text}'.`, name)
+        if (!parameter) report('DSL_UNKNOWN_INPUT', `Unknown input or constant '${name.text}'.`, name)
         checkType(parameter.type, to.type, name)
         from = { input: name.text }
       } else {
@@ -205,10 +217,10 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
         let validate
         try { validate = ajv.compile(type.schema) }
         catch { report('DSL_INVALID_CATALOG', `Invalid schema for '${type.id}'.`, binding.port) }
-        if ('$async' in validate || !validate(binding.value.literal)) {
-          report('DSL_INVALID_LITERAL_TYPE', `Literal does not match '${type.id}'.`, binding.value.span)
+        if ('$async' in validate || !validate(literal.value)) {
+          report('DSL_INVALID_LITERAL_TYPE', `Literal does not match '${type.id}'.`, literal.span)
         }
-        from = { literal: binding.value.literal }
+        from = { literal: literal.value }
       }
       bind(to.ref, from, binding.span)
       bindings.push({ to: to.ref, from, span: binding.span })

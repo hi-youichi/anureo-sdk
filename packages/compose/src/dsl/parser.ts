@@ -1,7 +1,7 @@
 import { isIdentifier, report, type SourceSpan } from './ast'
 import type { ActionKind, JsonValue } from './plan'
 
-type TokenKind = 'name' | 'string' | 'number' | 'symbol' | 'end'
+type TokenKind = 'name' | 'text' | 'string' | 'number' | 'symbol' | 'end'
 type Token = SourceSpan & { text: string; kind: TokenKind }
 type Name = SourceSpan & { text: string }
 type Endpoint = { node: Name; port: Name }
@@ -10,10 +10,31 @@ type Binding = { port: Name; value: BindingValue; span: SourceSpan }
 type StepKind = ActionKind | 'workflow'
 type Step = { id: Name; kind: StepKind; action: Name; bindings: Binding[]; span: SourceSpan }
 type Import = { specifier: string; span: SourceSpan }
+type Const = { name: Name; value: JsonValue; span: SourceSpan }
 type Edge = { from: Endpoint; to: Endpoint; span: SourceSpan }
 
 // Preserve UTF-16 offsets while skipping trivia. JSON quoting is checked when parsing a literal.
-const tokenPattern = /\s+|\/\/[^\r\n]*|(?<name>[A-Za-z_][A-Za-z_0-9]*)|(?<string>"(?:[^"\\\u0000-\u001f]|\\[^\r\n])*")|(?<number>-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?<symbol>->|[(){},.:=\[\]])/y
+const tokenPattern = /\s+|\/\/[^\r\n]*|(?<name>[A-Za-z_][A-Za-z_0-9]*)|(?<text>"""[\s\S]*?""")|(?<string>"(?:[^"\\\u0000-\u001f]|\\[^\r\n])*")|(?<number>-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?<symbol>->|[(){},.:=\[\]])/y
+
+/**
+ * Decode a `"""` block. Content is verbatim (no escapes) with line endings normalized to `\n`. When the
+ * opening delimiter ends its line, that line break is dropped. When the closing delimiter sits alone on its
+ * line, the break before it is dropped and its indentation is stripped from every line, as in Swift.
+ */
+function blockText(token: Token): string {
+  const lines = token.text.slice(3, -3).split(/\r\n|\r|\n/)
+  if (lines.length === 1) return lines[0]!
+  if (lines[0]!.trim() === '') lines.shift()
+  const closing = lines.at(-1)!
+  if (closing.trim() !== '') return lines.join('\n')
+  lines.pop()
+  const indent = /^[ \t]*/.exec(closing)![0]
+  return lines.map(line => {
+    if (line.startsWith(indent)) return line.slice(indent.length)
+    if (line.trim() === '') return ''
+    return report('DSL_INVALID_LITERAL', 'Text block lines must be indented at least as far as the closing """.', token)
+  }).join('\n')
+}
 
 function* tokenize(source: string): Generator<Token, Token> {
   const pattern = new RegExp(tokenPattern)
@@ -77,6 +98,7 @@ export function parse(source: string) {
     if (depth === 100) report('DSL_INVALID_LITERAL', 'JSON literal nesting exceeds 100 levels.', token)
     const value = take()
     if (value.kind === 'string') return jsonString(value)
+    if (value.kind === 'text') return blockText(value)
     if (value.kind === 'number') {
       const number = Number(value.text)
       if (!Number.isFinite(number)) report('DSL_INVALID_LITERAL', 'Expected a finite JSON number.', value)
@@ -124,6 +146,14 @@ export function parse(source: string) {
     imports.push({ specifier: jsonString(specifier), span: span(first, specifier) })
     take()
   }
+  const consts: Const[] = []
+  while (at('const')) {
+    const first = take()
+    const constName = name()
+    expect('=')
+    const value = literal()
+    consts.push({ name: constName, value, span: span(first, { start: first.start, end: lastEnd }) })
+  }
   expect('workflow')
   const id = name()
   expect('(')
@@ -168,5 +198,5 @@ export function parse(source: string) {
   const result = endpoint()
   expect('}')
   if (token.kind !== 'end') report('DSL_EXPECTED_EOF', 'Expected the end of the workflow file.', token)
-  return { imports, id, inputs, output, steps, edges, result }
+  return { imports, consts, id, inputs, output, steps, edges, result }
 }

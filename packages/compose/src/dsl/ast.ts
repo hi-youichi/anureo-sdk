@@ -18,7 +18,7 @@ export class DslDiagnostic extends Error {
   }
 }
 
-const keywords = new Set(['import', 'workflow', 'step', 'code', 'agent', 'return', 'true', 'false', 'null'])
+const keywords = new Set(['import', 'const', 'workflow', 'step', 'code', 'agent', 'return', 'true', 'false', 'null'])
 
 export function isIdentifier(name: string): boolean {
   return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name) && !keywords.has(name)

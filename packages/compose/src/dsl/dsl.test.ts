@@ -135,6 +135,92 @@ test('parses object and array literals with exact UTF-16 ranges', async () => {
   expect(await run.result).toEqual({ status: 'succeeded', value: { items: ['hello', 'line\nbreak'] } })
 })
 
+function textHost() {
+  return createDslHost({
+    types: [{ id: 'Text@1', schema: z.string() }, { id: 'Count@1', schema: z.number() }],
+    actions: [{ id: 'relay@1', kind: 'code', inputs: [{ id: 'text', type: 'Text@1', required: true }],
+      outputs: [{ id: 'text', type: 'Text@1' }], invoke: values => values }],
+  })
+}
+
+async function relayed(source: string) {
+  const host = textHost()
+  return await runWorkflow(compile(source, host), {}, host, { maxConcurrency: 1 }).result
+}
+
+function firstCode(source: string) {
+  const result = compileWorkflow(source, textHost().catalog)
+  return result.ok ? undefined : result.diagnostics[0]!.code
+}
+
+test('text blocks keep line breaks, drop the delimiter lines and strip the closing indentation', async () => {
+  const source = String.raw`workflow example(): Text {
+    step a = code relay(text: """
+      Review "this":
+        - keep \n literal
+      done
+      """)
+    return a.text
+  }`
+  expect(await relayed(source)).toEqual({ status: 'succeeded', value: 'Review "this":\n  - keep \\n literal\ndone' })
+  expect(await relayed('workflow example(): Text { step a = code relay(text: """one\r\ntwo""") return a.text }'))
+    .toEqual({ status: 'succeeded', value: 'one\ntwo' })
+  expect(firstCode('workflow example(): Text { step a = code relay(text: """\n  x\n y\n  """) return a.text }')).toBe('DSL_INVALID_LITERAL')
+})
+
+test('constants bind as literals, take text blocks, and are checked against the port type', async () => {
+  const source = `const GREETING = """
+    hello
+    world
+    """
+  const LABEL = "tag"
+  workflow example(): Text {
+    step a = code relay(text: GREETING)
+    return a.text
+  }`
+  expect(await relayed(source)).toEqual({ status: 'succeeded', value: 'hello\nworld' })
+  const binding = compile(source, textHost()).plan.bindings[0]!
+  expect(binding.from).toEqual({ literal: 'hello\nworld' })
+  expect(source.slice(binding.span.start, binding.span.end)).toBe('text: GREETING')
+  for (const [text, code] of [
+    ['const N = 1 workflow example(): Text { step a = code relay(text: N) return a.text }', 'DSL_INVALID_LITERAL_TYPE'],
+    ['const A = "x" const A = "y" workflow example(): Text { step a = code relay(text: A) return a.text }', 'DSL_DUPLICATE_CONST'],
+    ['const text = "x" workflow example(text: Text): Text { step a = code relay(text: text) return a.text }', 'DSL_DUPLICATE_CONST'],
+    ['workflow example(): Text { step a = code relay(text: MISSING) return a.text }', 'DSL_UNKNOWN_INPUT'],
+  ] as const) expect(firstCode(text)).toBe(code)
+})
+
+test('constants are scoped to their module and type errors point at the reference', async () => {
+  const host = textHost()
+  const files = {
+    'main.workflow': `import "./child.workflow"
+      const WORD = "parent"
+      workflow main(): Text {
+        step c = workflow child
+        step a = code relay(text: WORD)
+        return c.result
+      }`,
+    'child.workflow': `const WORD = "child"
+      workflow child(): Text { step r = code relay(text: WORD) return r.text }`,
+    'leak.workflow': `import "./child.workflow"
+      workflow leak(): Text { step c = workflow child step a = code relay(text: WORD) return a.text }`,
+  }
+  const compiled = compileModules(files, 'main.workflow', host)
+  if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
+  expect(compiled.workflow.plan.bindings.map(binding => binding.from)).toEqual([{ literal: 'child' }, { literal: 'parent' }])
+  const leaked = compileModules(files, 'leak.workflow', host)
+  expect(leaked.ok ? undefined : leaked.diagnostics[0]!.code).toBe('DSL_UNKNOWN_INPUT')
+
+  const source = 'const N = 1\nworkflow example(): Text { step a = code relay(text: N) return a.text }'
+  const mismatch = compileWorkflow(source, host.catalog)
+  expect(mismatch.ok).toBe(false)
+  if (!mismatch.ok) {
+    const { code, span } = mismatch.diagnostics[0]!
+    expect(code).toBe('DSL_INVALID_LITERAL_TYPE')
+    expect(source.slice(span.start, span.end)).toBe('N')
+  }
+})
+
 test('a changed host contract rejects the compiled graph before dispatch', () => {
   let calls = 0
   const action = code('read', () => { calls++; return { value: 1 } })
