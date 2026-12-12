@@ -52,6 +52,36 @@ describe('native JSONL transport', () => {
     f.stdout.write(bytes.subarray(0, bytes.length - 6)); f.stdout.end(bytes.subarray(bytes.length - 6))
     expect(await request).toEqual({ text: '日本語' }); await f.client.finished; await f.client.dispose()
   })
+  /** Byte-level framing must survive any chunk boundary: inside multibyte characters, between CR and LF, and with several frames per chunk. */
+  test('reassembles frames split at every byte and packed together', async () => {
+    const seen: unknown[] = []
+    const f = fixture({ notification: async (_method, params) => { seen.push(params) } })
+    try {
+      const frames = [{ text: '日本語' }, { text: 'é\u{1F600}' }, { text: 'plain' }]
+        .map(params => JSON.stringify({ method: 'note', params })).join('\r\n') + '\n\n'
+      const bytes = Buffer.from(frames)
+      for (let i = 0; i < bytes.length; i++) f.stdout.write(bytes.subarray(i, i + 1))
+      f.stdout.write(bytes)
+      f.stdout.end()
+      await f.client.finished
+      expect(f.failures).toEqual([expect.objectContaining({ code: 'CONNECTION_CLOSED' })])
+      expect(seen).toEqual([{ text: '日本語' }, { text: 'é\u{1F600}' }, { text: 'plain' }, { text: '日本語' }, { text: 'é\u{1F600}' }, { text: 'plain' }])
+    } finally { await f.client.dispose() }
+  })
+  /** Re-measuring the whole buffered frame per chunk made large responses quadratic; reading must stay linear in frame size. */
+  test('reads a large frame delivered in many small chunks', async () => {
+    const f = fixture()
+    try {
+      const request = f.client.request('large')
+      await f.waitForWrite(); const id = JSON.parse(f.writes[0]!).id
+      const bytes = Buffer.from(JSON.stringify({ id, result: 'z'.repeat(16 * 1024 * 1024) }) + '\n')
+      const started = performance.now()
+      for (let i = 0; i < bytes.length; i += 16 * 1024) f.stdout.write(bytes.subarray(i, i + 16 * 1024))
+      expect((await request as string).length).toBe(16 * 1024 * 1024)
+      // The quadratic reader took tens of seconds here; leave wide headroom for slow CI.
+      expect(performance.now() - started).toBeLessThan(5_000)
+    } finally { await f.client.dispose() }
+  })
   /** Native IDs must survive round trips while stderr secrets stay outside the diagnostic surface. */
   test('preserves string server request id and never exposes raw stderr', async () => {
     const f = fixture(); f.stderr.write('Bearer PRIVATE_AUTH https://auth.test/?token=secret')

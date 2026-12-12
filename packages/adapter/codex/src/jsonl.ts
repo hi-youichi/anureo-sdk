@@ -169,7 +169,7 @@ export class CodexJsonlClient {
   }
   private encodeFrame(message: NativeRecord): string | HarnessSdkError {
     const encoded = JSON.stringify(message) + '\n'
-    if (new TextEncoder().encode(encoded).byteLength > this.maxFrameBytes) return new HarnessSdkError('FRAME_TOO_LARGE')
+    if (Buffer.byteLength(encoded, 'utf8') > this.maxFrameBytes) return new HarnessSdkError('FRAME_TOO_LARGE')
     return encoded
   }
   private enqueueWrite(encoded: string): Promise<void> {
@@ -178,28 +178,47 @@ export class CodexJsonlClient {
     this.writeTail = writeTask.catch(() => {})
     return writeTask
   }
-  /** Drain stdout in wire order before reporting EOF. Keep partial UTF-8 and lines across chunks. Invalid, oversized or nonblank unterminated frames reject into the constructor's failure handler. */
+  /**
+   * Drain stdout in wire order before reporting EOF. Split on the LF byte, which never occurs inside
+   * a UTF-8 multibyte sequence, and keep an unterminated line as byte segments with a running count,
+   * so each chunk costs time proportional to its own size rather than to the buffered frame.
+   * Invalid, oversized or nonblank unterminated frames reject into the constructor's failure handler.
+   */
   private async read(): Promise<void> {
-    let buffer = ''
+    let partial: Uint8Array[] = []
+    let partialBytes = 0
     for await (const chunk of this.process.stdout) {
-      buffer += this.decoder.decode(chunk, { stream: true })
+      let start = 0
       let end: number
-      while ((end = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, end).replace(/\r$/, '')
-        buffer = buffer.slice(end + 1)
-        if (!line) continue
-        this.assertIncomingFrameSize(line)
-        await this.receive(record(JSON.parse(line)))
+      while ((end = chunk.indexOf(LF, start)) >= 0) {
+        const line = joinBytes(partial, partialBytes, chunk.subarray(start, end))
+        partial = []
+        partialBytes = 0
+        start = end + 1
+        await this.receiveLine(line)
       }
-      this.assertIncomingFrameSize(buffer.replace(/\r$/, ''))
+      if (start < chunk.byteLength) {
+        // Copy the tail: the producer owns the chunk's backing memory once iteration resumes.
+        const rest = new Uint8Array(chunk.subarray(start))
+        partial.push(rest)
+        partialBytes += rest.byteLength
+        // A trailing CR may belong to a CRLF delimiter whose LF has not arrived yet.
+        this.assertIncomingFrameSize(partialBytes - (rest[rest.byteLength - 1] === CR ? 1 : 0))
+      }
     }
-    buffer += this.decoder.decode()
-    if (buffer.trim()) throw new HarnessSdkError('PROTOCOL_ERROR', 'Incomplete Codex JSONL frame', false, true)
+    if (this.decoder.decode(joinBytes(partial, partialBytes)).trim()) throw new HarnessSdkError('PROTOCOL_ERROR', 'Incomplete Codex JSONL frame', false, true)
     if (!this.closed) await this.fail(new HarnessSdkError('CONNECTION_CLOSED', 'Codex stream closed', false, this.pending.size > 0))
   }
+  /** Decode and route one LF-terminated line, excluding an optional CR. Blank lines are skipped; size is checked before decoding. */
+  private async receiveLine(line: Uint8Array): Promise<void> {
+    const length = line.byteLength && line[line.byteLength - 1] === CR ? line.byteLength - 1 : line.byteLength
+    if (!length) return
+    this.assertIncomingFrameSize(length)
+    await this.receive(record(JSON.parse(this.decoder.decode(line.subarray(0, length)))))
+  }
   /** Enforce read's byte bound on complete lines and unfinished buffers; throw a safe uncertain-outcome error without retaining native content. Outbound frames have a separate error contract. */
-  private assertIncomingFrameSize(frame: string): void {
-    if (new TextEncoder().encode(frame).byteLength > this.maxFrameBytes) {
+  private assertIncomingFrameSize(bytes: number): void {
+    if (bytes > this.maxFrameBytes) {
       throw new HarnessSdkError('FRAME_TOO_LARGE', 'Codex frame exceeds limit', false, true)
     }
   }
@@ -288,6 +307,20 @@ export class CodexJsonlClient {
     this.closeTransport(() => cause)
     await this.handlers.failure(cause)
   }
+}
+
+const LF = 0x0a
+const CR = 0x0d
+
+/** Concatenate buffered line segments with an optional final segment; a single segment is returned without copying. */
+function joinBytes(parts: readonly Uint8Array[], partsBytes: number, last?: Uint8Array): Uint8Array {
+  if (!parts.length) return last ?? new Uint8Array(0)
+  if (parts.length === 1 && !last?.byteLength) return parts[0]!
+  const joined = new Uint8Array(partsBytes + (last?.byteLength ?? 0))
+  let offset = 0
+  for (const part of parts) { joined.set(part, offset); offset += part.byteLength }
+  if (last) joined.set(last, offset)
+  return joined
 }
 
 /** One admitted RPC's completion callbacks and deadline; removing it must also retire its timer. */

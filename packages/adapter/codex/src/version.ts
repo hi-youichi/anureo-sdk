@@ -20,15 +20,18 @@ export async function probeVersion(options: CodexAdapterOptions): Promise<CodexV
   void (async () => {
     for await (const _ of process.stderr) { /* Discard native diagnostics. */ }
   })().catch(() => {})
+  // The deadline stays referenced while the probe runs, so a stalled child cannot let the process
+  // exit silently, and it is always cleared once the probe settles.
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       readVersionOutput(process),
       new Promise<never>((_, reject) => {
-        const timeout = setTimeout(() => reject(new HarnessSdkError('HARNESS_UNAVAILABLE', 'Codex version probe timed out')), options.timeoutMs ?? 30_000)
-        timeout.unref?.()
+        timeout = setTimeout(() => reject(new HarnessSdkError('HARNESS_UNAVAILABLE', 'Codex version probe timed out')), options.timeoutMs ?? 30_000)
       }),
     ])
   } finally {
+    clearTimeout(timeout)
     await process.dispose()
   }
 }

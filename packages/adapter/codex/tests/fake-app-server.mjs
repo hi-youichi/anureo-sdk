@@ -31,6 +31,13 @@ function createServerRequestForScenario(scenario) {
         method: 'item/commandExecution/requestApproval',
         params: { itemId: 'tool', command: 'echo test', availableDecisions: ['accept','decline'] },
       }
+    // A spawned child's approval reaches the parent connection under the child's own thread identity.
+    case 'child-approval':
+    case 'stranger-approval':
+      return {
+        method: 'item/commandExecution/requestApproval',
+        params: { threadId: mode === 'child-approval' ? 'child-1' : 'stranger', turnId: 'child-turn', itemId: 'child-tool', command: 'echo child', availableDecisions: ['accept','decline'] },
+      }
     case 'policy':
       return {
         method: 'item/commandExecution/requestApproval',
@@ -173,6 +180,13 @@ function emitTurnScenario(msg) {
       emitFinalAnswerAndCompleteCurrentTurn()
       return
     }
+    // Codex sends rate-limit updates after every model response, and account/updated on sign-in changes.
+    case 'rate-limits':
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } })
+      break
+    case 'account-updated':
+      send({ method: 'account/updated', params: { authMode: 'chatgpt' } })
+      break
     case 'unknown-item':
       notify('item/completed', { turnId: currentTurnId, item: { id: 'future', type: 'brandNew', safe: 'kept' } })
       break
@@ -198,6 +212,9 @@ function emitTurnScenario(msg) {
       return
   }
   const request = createServerRequestForScenario(mode)
+  if (request && mode === 'child-approval') {
+    send({ method: 'thread/started', params: { thread: { id: 'child-1', parentThreadId: threadId, agentNickname: 'Scout', agentRole: 'researcher' } } })
+  }
   if (request) {
     send({ id: mode === 'permission' ? 901 : 'server-request', ...request, params: { threadId, turnId: currentTurnId, ...request.params } })
     return

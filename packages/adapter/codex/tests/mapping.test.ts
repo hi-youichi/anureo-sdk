@@ -1,6 +1,8 @@
 /** Guards mapping contracts for native input, output, unknown data and redaction. */
 import { describe, expect, test } from 'bun:test'
-import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { itemStatus, json, mapItems, mapTurnError, mapUsage, nativeInput, safe } from '../src/mapping'
 import { record, string } from '../src/native-values'
 
@@ -60,15 +62,25 @@ describe('native userMessage content projection', () => {
       { type: 'text', text: 'see attached' },
       { type: 'image', url: 'https://images.test/chart.png' },
       { type: 'localImage', path: '/tmp/scratch/chart.png' },
+      { type: 'localImage', path: 'relative/chart.png' },
       { type: 'futureBlock', anything: true },
     ] }, true)
     if (item.type !== 'userMessage') throw new Error('unexpected item type')
     expect(item.content).toEqual([
       { type: 'text', text: 'see attached' },
       { type: 'image', url: 'https://images.test/chart.png' },
-      { type: 'file', uri: '/tmp/scratch/chart.png' },
+      { type: 'file', uri: pathToFileURL('/tmp/scratch/chart.png').href },
+      { type: 'text', text: '[unsupported native input]' },
       { type: 'text', text: '[unsupported native input]' },
     ])
+  })
+  /** History file blocks must be valid input for a later turn: nativeInput only accepts file: URIs. */
+  test('absolute local images round-trip through nativeInput as mentions', () => {
+    // A platform-native absolute path: a drive-less POSIX path is not a valid file URL on Windows.
+    const path = join(tmpdir(), 'scratch', 'chart.png')
+    const [item] = mapItems({ id: 'u2', type: 'userMessage', content: [{ type: 'localImage', path }] }, true)
+    if (item.type !== 'userMessage') throw new Error('unexpected item type')
+    expect(nativeInput(item.content)).toEqual([{ type: 'mention', path, name: 'chart.png' }])
   })
 })
 

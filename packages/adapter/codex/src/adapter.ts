@@ -10,7 +10,7 @@ import { probeVersion } from './version'
 import { readAccountStatus } from './account'
 import { readCodexModels, type CodexModel } from './models'
 import { readCodexThreads, type CodexThreadListParams, type CodexThreadPage } from './threads'
-import { CodexBackendSession } from './session'
+import { CodexBackendSession, type TurnIdentities } from './session'
 
 /**
  * Connect an SDK client to Codex over stdio. Pass this adapter to createClient to let the SDK
@@ -189,6 +189,8 @@ export class CodexNativeAdapter implements HarnessAdapter {
   private clientInfo?: InitializeParams['clientInfo']
   private initialized?: Promise<InitializeResult>
   private readonly sessions = new Set<CodexBackendSession>()
+  /** Turn identities of released sessions, newest last, so forking a closed source still resolves its boundary without keeping the session itself. */
+  private readonly retiredSources = new Map<string, TurnIdentities>()
   private readonly openingClients = new Set<CodexJsonlClient>()
 
   /**
@@ -203,8 +205,9 @@ export class CodexNativeAdapter implements HarnessAdapter {
     // Client.validateOpen requires fork data in this mode. The generated request type leaves it optional.
     const { fork } = params as SessionOpenParams & { fork: NonNullable<SessionOpenParams['fork']> }
     if (!capabilities.session?.fork?.includes(fork.boundary.relation)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
-    const source = [...this.sessions].find(session => session.binding.sessionId === fork.sourceSessionId)
-    const nativeTurnId = fork.boundary.nativeTurnId ?? source?.resolveNativeTurn(fork.boundary.turnId)
+    const live = [...this.sessions].find(session => session.binding.sessionId === fork.sourceSessionId)
+    const source = live?.turnIdentities() ?? this.retiredSources.get(fork.sourceSessionId)
+    const nativeTurnId = fork.boundary.nativeTurnId ?? source?.nativeTurnIdByCanonicalId.get(fork.boundary.turnId)
     if (!nativeTurnId) throw new HarnessSdkError('BOUNDARY_NATIVE_ID_REQUIRED')
     return { params: { ...params, fork: { ...fork, boundary: { ...fork.boundary, nativeTurnId } } }, source }
   }
@@ -224,6 +227,7 @@ export class CodexNativeAdapter implements HarnessAdapter {
     capabilities: Capabilities
   }): { session: CodexBackendSession; client: CodexJsonlClient } {
     const session = new CodexBackendSession({ params: prepared.params, sink, native, capabilities, options: this.options })
+    session.onDispose = released => this.retireSession(released)
     if (prepared.source) session.importTurnMap(prepared.source)
     const client = new CodexJsonlClient(process, {
       notification: (method, values) => session.notification(method, values),
@@ -233,6 +237,15 @@ export class CodexNativeAdapter implements HarnessAdapter {
     }, this.options)
     session.attach(client)
     return { session, client }
+  }
+
+  /** Stop tracking a released session. Remember its turn identities, bounded to the most recent sources, for later forks. */
+  private retireSession(session: CodexBackendSession): void {
+    if (!this.sessions.delete(session)) return
+    const id = session.binding.sessionId
+    this.retiredSources.delete(id)
+    this.retiredSources.set(id, session.turnIdentities())
+    while (this.retiredSources.size > RETIRED_SOURCE_LIMIT) this.retiredSources.delete(this.retiredSources.keys().next().value!)
   }
 
   /** Start the configured app server for an open or probe. Propagate launch failures and transfer cleanup of the returned process to the caller. */
@@ -285,7 +298,10 @@ export function createCodexAdapter(options: CodexAdapterOptions): CodexNativeAda
   return new CodexNativeAdapter(options)
 }
 
-type PreparedSessionOpen = { params: SessionOpenParams; source?: CodexBackendSession }
+type PreparedSessionOpen = { params: SessionOpenParams; source?: TurnIdentities }
+
+/** Released sessions whose turn identities stay available to fork. */
+const RETIRED_SOURCE_LIMIT = 64
 
 /** Only exact terminal evidence permits a caller to treat an execution as stopped. */
 type ExecutionInspection = { stopped: false } | { stopped: true; status: 'completed'|'interrupted'|'failed'; turnId: string }

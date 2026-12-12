@@ -1,5 +1,5 @@
 /** Read a spawned thread without resuming it or taking ownership of its execution. */
-import { HarnessSdkError } from '@anureo/sdk'
+import { HarnessSdkError, capItem } from '@anureo/sdk'
 import { spawnHarnessProcess } from '@anureo/sdk/process'
 import type { HistoryItem, HistoryPage } from '@anureo/protocol'
 import { CodexJsonlClient, CodexRpcError } from './jsonl'
@@ -84,6 +84,22 @@ export function subagentReadError(cause: unknown): unknown {
   return cause instanceof CodexRpcError && cause.rpcCode === -32601 ? new HarnessSdkError('CAPABILITY_UNSUPPORTED') : cause
 }
 
+/**
+ * Bound the public page independently of the native frame limit without dropping entries, because the
+ * native cursor already covers the whole page. Cap each item as session history does; if the page is
+ * still over budget, cap again with an even share of it. Return undefined only when envelopes alone exceed
+ * the budget, in which case a smaller limit can still make progress.
+ */
+function boundSubagentPage(items: HistoryItem[], maxPageBytes: number): HistoryItem[] | undefined {
+  const fits = (page: HistoryItem[]) => Buffer.byteLength(JSON.stringify(page)) <= maxPageBytes
+  const capped = items.map(entry => ({ ...entry, item: capItem(entry.item) }))
+  if (fits(capped)) return capped
+  // Halve the even share to leave room for envelope fields and truncation stubs.
+  const share = Math.floor(maxPageBytes / Math.max(1, items.length) / 2)
+  const shared = items.map(entry => ({ ...entry, item: capItem(entry.item, share) }))
+  return fits(shared) ? shared : undefined
+}
+
 export async function querySubagentHistory(client: CodexJsonlClient, request: SubagentHistoryRequest, maxPageBytes = 4 * 1024 * 1024): Promise<CodexSubagentHistory> {
   const { parentThreadId, threadId, limit, nativeCursor } = request
   const thread = record(record(await client.request('thread/read', { threadId, includeTurns: false })).thread)
@@ -100,12 +116,12 @@ export async function querySubagentHistory(client: CodexJsonlClient, request: Su
       items.push({ turnId, item, nativeTurnId: turnId, nativeItemId: item.id })
     }
   }
-  // Bound the public response independently of the native frame limit.
-  if (Buffer.byteLength(JSON.stringify(items)) > maxPageBytes) throw new HarnessSdkError('HISTORY_LIMIT_EXCEEDED')
+  const bounded = boundSubagentPage(items, maxPageBytes)
+  if (!bounded) throw new HarnessSdkError('HISTORY_LIMIT_EXCEEDED')
   const next = string(page.nextCursor)
   if (next && next === nativeCursor) throw new HarnessSdkError('PROTOCOL_ERROR')
   return {
-    history: { items, nextCursor: next ? Buffer.from(JSON.stringify({ parent: parentThreadId, child: threadId, cursor: next })).toString('base64url') : null },
+    history: { items: bounded, nextCursor: next ? Buffer.from(JSON.stringify({ parent: parentThreadId, child: threadId, cursor: next })).toString('base64url') : null },
     metadata: {
       ...(string(thread.agentNickname) ? { name: string(thread.agentNickname) } : {}),
       ...(string(thread.agentRole) ? { role: string(thread.agentRole) } : {}),

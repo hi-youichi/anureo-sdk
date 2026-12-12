@@ -339,6 +339,50 @@ describe('native interactions', () => {
     expect(reply?.error).toEqual({ code: -32601, message: 'Unsupported native request' })
     expect(s.events.some(event => event.type === 'interaction/requested')).toBe(false)
   })
+  /** Codex attaches the parent connection to spawned threads, so a child's approval arrives here; it must reach the host, not be rejected. */
+  test('a discovered subagent approval is surfaced under the running turn and answered natively', async () => {
+    const s = await setup({ scenario: 'child-approval' }); const turn = await s.session.submit(start)
+    await s.waitFor(() => s.events.some(event => event.type === 'interaction/requested'))
+    const request = s.events.find(event => event.type === 'interaction/requested')!
+    if (request.type !== 'interaction/requested') throw new Error()
+    expect(request.payload).toMatchObject({ kind: 'approval', turnId: turn.id, title: expect.stringMatching(/^\[Scout\] /) })
+    expect(request.payload.itemId).toBeUndefined()
+    // The child's item is not in this timeline, so the reviewer needs its identity and the command in the input.
+    expect(request.payload).toMatchObject({ input: { command: 'echo child', subagent: { threadId: 'child-1', itemId: 'child-tool', name: 'Scout', role: 'researcher' } } })
+    await s.session.request('interaction/respond', { requestId: 'respond', sessionId: 'session', interactionId: request.payload.interactionId, response: { kind: 'approval', optionId: 'accept' } })
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/completed'))
+    expect((await s.calls()).find(call => call.id === 'server-request' && !call.method)?.result).toEqual({ decision: 'accept' })
+    // The child's native turn must not leak into this session's identity maps.
+    expect(JSON.stringify(s.events)).not.toContain('child-turn')
+  })
+  /** Only threads announced through thread/started are served; any other foreign thread keeps the rejection. */
+  test('an unannounced foreign thread request is rejected without a prompt', async () => {
+    const s = await setup({ scenario: 'stranger-approval' }); await s.session.submit(start)
+    await s.waitFor(() => s.events.some(event => event.type === 'turn/completed'))
+    expect((await s.calls()).find(call => call.id === 'server-request' && !call.method)?.error).toEqual({ code: -32602, message: 'Unknown thread' })
+    expect(s.events.some(event => event.type === 'interaction/requested')).toBe(false)
+  })
+})
+
+/** Account readiness is read once while it stays usable; per-response rate-limit updates must not invalidate it, while sign-in changes must. */
+for (const [scenario, expected] of [['normal', 1], ['rate-limits', 1], ['account-updated', 2]] as const) {
+  test(`account readiness reads ${expected} time(s) across two turns (${scenario})`, async () => {
+    const s = await setup({ scenario })
+    await (await s.session.submit(start)).result()
+    await (await s.session.submit({ input: [{ type: 'text', text: 'again' }] })).result()
+    expect((await s.calls()).filter(call => call.method === 'account/read')).toHaveLength(expected)
+  })
+}
+
+/** Closing a session releases the adapter's registration but a later fork can still resolve the closed source's boundary. */
+test('forking a closed session still resolves its observed canonical turn', async () => {
+  const s = await setup()
+  const turn = await s.session.submit(start); await turn.result()
+  const binding = s.session.binding
+  await s.session.close()
+  const forked = await s.runtime.openSession({ requestId: 'fork-closed', mode: 'fork', binding: { ...binding, sessionId: 'forked-after-close' }, cwd: s.dir, fork: { sourceSessionId: 'session', nativeRef: binding.nativeRef, boundary: { turnId: turn.id, relation: 'through' } } })
+  expect(forked.binding.sessionId).toBe('forked-after-close')
+  expect((await s.calls()).find(call => call.method === 'thread/fork')?.params?.lastTurnId).toBe('native-turn-1')
 })
 
 /** Register native control and history regressions together so optional-method discovery cannot silently change unrelated session behavior. */

@@ -181,12 +181,15 @@ function itemMetadata(raw: NativeRecord, options: {
   }
 }
 
-/** Keep each user-message block in position, using text placeholders for unsupported blocks and native paths for local images. */
+/** Keep each user-message block in position, using text placeholders for unsupported blocks. Absolute local paths become file: URIs without reading the file. */
 function userContentBlock(value: unknown): InputBlock {
   const block = record(value)
   if (block.type === 'text') return { type: 'text', text: string(block.text) ?? '' }
   if (block.type === 'image' && typeof block.url === 'string') return { type: 'image', url: block.url }
-  if (block.type === 'localImage' && typeof block.path === 'string') return { type: 'file', uri: block.path }
+  // File blocks carry URIs; a relative path has no defined base, so it falls through to the placeholder.
+  if (block.type === 'localImage' && typeof block.path === 'string' && isAbsolute(block.path)) {
+    return { type: 'file', uri: pathToFileURL(block.path).href }
+  }
   if (block.type === 'mention' && typeof block.path === 'string' && isAbsolute(block.path)) {
     return { type: 'file', uri: pathToFileURL(block.path).href, name: string(block.name) }
   }

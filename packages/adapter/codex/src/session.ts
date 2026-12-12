@@ -52,10 +52,8 @@ export class CodexBackendSession implements BackendSession {
   }
   /** CodexNativeAdapter.openSession supplies the session client before the handshake. Dispose releases it after a successful open. */
   attach(client: CodexJsonlClient): void { this.client = client }
-  /** Return the native identity CodexNativeAdapter.resolveFork can use for a canonical boundary, or undefined if unseen. */
-  resolveNativeTurn(canonical: string): string | undefined { return this.nativeTurnIdByCanonicalId.get(canonical) }
-  /** Copy the source's observed turn identities for CodexNativeAdapter.openSession before the fork opens. */
-  importTurnMap(source: CodexBackendSession): void {
+  /** Copy the source's observed turn identities for CodexNativeAdapter.openSession before the fork opens. The source may be a live session or identities retained after its disposal. */
+  importTurnMap(source: TurnIdentities): void {
     this.canonicalTurnIdByNativeId = new Map(source.canonicalTurnIdByNativeId)
     this.nativeTurnIdByCanonicalId = new Map(source.nativeTurnIdByCanonicalId)
   }
@@ -220,6 +218,9 @@ export class CodexBackendSession implements BackendSession {
     // thread/started bypasses the thread-scope filter below: spawned subagent threads carry the
     // child's own identity, and this notice is the only pushed discovery channel for them.
     if (method === 'thread/started') return await this.threadStarted(params)
+    // Only sign-in changes invalidate readiness; account/rateLimits/updated follows every model
+    // response and must not. Account notices are not thread-scoped and still reach the path below.
+    if (method === 'account/updated' || method === 'account/login/completed') this.accountStatus = undefined
     if (typeof params.threadId === 'string' && this.threadId && params.threadId !== this.threadId) return
     if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
       if (method === 'thread/goal/updated' && !Object.hasOwn(params, 'goal')) return
@@ -280,12 +281,19 @@ export class CodexBackendSession implements BackendSession {
    */
   async serverRequest(request: NativeRequest, reply: (result: unknown) => Promise<void>, reject: (code: number, message: string) => Promise<void>): Promise<void> {
     const { params } = request
-    if (params.threadId !== this.threadId) {
+    // Codex attaches every initialized connection to each thread it creates, so a spawned subagent's
+    // approvals and questions arrive here under the child's identity. Only children announced by
+    // thread/started are served; any other foreign thread stays rejected.
+    const child = params.threadId !== this.threadId && typeof params.threadId === 'string'
+      ? this.discoveredChildThreads.get(params.threadId) : undefined
+    if (params.threadId !== this.threadId && !child) {
       await reject(-32602, 'Unknown thread')
       return
     }
-    const turnId = this.scope(params)
-    const itemId = string(params.itemId)
+    // A child's turn and item are not part of this session's timeline, so attribute its prompt to the
+    // turn that is running here and do not register the child's native identities.
+    const turnId = child ? this.state.activeTurnIds.at(-1) : this.scope(params)
+    const itemId = child ? undefined : string(params.itemId)
     const id = `codex:${typeof request.id}:${request.id}`
     const scope = { interactionId: id, ...(turnId ? { turnId } : {}), ...(itemId ? { itemId } : {}) }
     const projected = projectInteraction(request, scope)
@@ -293,7 +301,8 @@ export class CodexBackendSession implements BackendSession {
       await reject(projected.code, projected.message)
       return
     }
-    const { interaction, encode } = projected
+    const { encode } = projected
+    const interaction = child ? withChildContext(projected.interaction, child, params) : projected.interaction
     await this.sink.requestInteraction(interaction, answer => reply(encode(answer)))
   }
 
@@ -304,7 +313,14 @@ export class CodexBackendSession implements BackendSession {
     this.closing = true
     this.history.clear()
     this.executionOutput.clear()
+    this.onDispose?.(this)
     await this.client.dispose()
+  }
+  /** CodexNativeAdapter registers this to stop tracking the session once it is released; it runs before transport disposal so a failing process release cannot leave the session registered. */
+  onDispose?: (session: CodexBackendSession) => void
+  /** Observed turn identities, retained by the adapter after disposal so a later fork can still resolve a canonical boundary. Treat the maps as read-only. */
+  turnIdentities(): TurnIdentities {
+    return { canonicalTurnIdByNativeId: this.canonicalTurnIdByNativeId, nativeTurnIdByCanonicalId: this.nativeTurnIdByCanonicalId }
   }
   private readonly params: SessionOpenParams
   private readonly sink: SessionEventSink
@@ -323,6 +339,9 @@ export class CodexBackendSession implements BackendSession {
   private nativeTurnIdByCanonicalId = new Map<string, string>()
   private started = new Set<string>()
   private readonly itemPhases = new Map<string, ItemPhase>()
+  private readonly retiredTurns: string[] = []
+  // Account readiness observed before a turn; cleared when native reports an authentication failure.
+  private accountStatus?: 'ready' | 'unknown'
   private executionOutput = new Map<string, string>()
   private itemStartedAt = new Map<string, string>()
   private history = new Map<string, HistoryItem[]>()
@@ -553,8 +572,10 @@ export class CodexBackendSession implements BackendSession {
    */
   private async startInput(start: AhpRequestMap['input/submit']): Promise<NativeRecord> {
     if (start.delivery !== 'native') throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
-    const accountStatus = await readAccountStatus(this.client)
+    // Only a usable status is cached, so a signed-out account is re-checked on every submission.
+    const accountStatus = this.accountStatus ?? await readAccountStatus(this.client)
     if (accountStatus === 'required') throw new HarnessSdkError('AUTH_REQUIRED')
+    this.accountStatus = accountStatus
     const permissions = permissionSettings(this.state.config.permissionMode)
     const sessionOverrides = Object.fromEntries(
       Object.entries(this.state.config).filter(([key]) => this.capabilities.turn?.overrides?.includes(key)),
@@ -914,6 +935,8 @@ export class CodexBackendSession implements BackendSession {
     const canonical = await this.ensureStarted(native)
     const state = turn.status === 'interrupted' ? 'interrupted' : turn.status === 'failed' ? 'failed' : 'completed'
     const nativeError = turn.error ? mapTurnError(turn.error) : state === 'failed' ? mapTurnError({}) : undefined
+    // A sign-out or expired credential surfaces as a failed turn; check the account again next time.
+    if (nativeError?.code === 'AUTH_REQUIRED' || nativeError?.code === 'AUTH_FORBIDDEN') this.accountStatus = undefined
     const plan = this.nativePlans.get(canonical)
     if (plan) {
       const item = { ...plan, status: 'completed' as const }
@@ -936,8 +959,37 @@ export class CodexBackendSession implements BackendSession {
     }
     this.state.activeTurnIds = this.state.activeTurnIds.filter(id => id !== turnId)
     this.state.status = this.state.activeTurnIds.length ? 'running' : 'ready'
+    // Item phases dedupe late duplicate notifications, so keep them for recent turns only; identity
+    // maps and start evidence stay because later receipts and boundaries need them.
+    this.retiredTurns.push(turnId)
+    while (this.retiredTurns.length > RETIRED_TURN_PHASE_RETENTION) {
+      const oldest = this.retiredTurns.shift()!
+      const oldestPrefix = `${oldest}\0`
+      for (const key of this.itemPhases.keys()) if (key.startsWith(oldestPrefix)) this.itemPhases.delete(key)
+    }
   }
 }
+
+/**
+ * Label a subagent's prompt. Its item is not in this session's timeline, so an approval also carries
+ * the child's identity in its input, which is the only context a reviewer has for what is being asked.
+ */
+function withChildContext(interaction: InteractionRequested, child: DiscoveredSubagent, params: NativeRecord): InteractionRequested {
+  const label = child.agentNickname ?? child.agentRole ?? 'Subagent'
+  const title = `[${label}] ${interaction.title ?? 'Input required'}`
+  if (interaction.kind !== 'approval') return { ...interaction, title }
+  const input = typeof interaction.input === 'object' && interaction.input !== null && !Array.isArray(interaction.input) ? interaction.input : {}
+  return { ...interaction, title, input: { ...input, subagent: safe({ threadId: params.threadId, itemId: params.itemId, name: child.agentNickname, role: child.agentRole }) } }
+}
+
+/** Native/canonical turn identity maps; the adapter uses the same ID for both today, but keeps both directions explicit. */
+export type TurnIdentities = {
+  canonicalTurnIdByNativeId: ReadonlyMap<string, string>
+  nativeTurnIdByCanonicalId: ReadonlyMap<string, string>
+}
+
+/** Completed turns whose per-item phase records are kept to absorb late duplicate notifications before the oldest are dropped. */
+const RETIRED_TURN_PHASE_RETENTION = 64
 
 /** Internal dispatch union keeps input-only fields out of review requests; only execute constructs it, without I/O. */
 type SubmissionRequest =
@@ -1070,7 +1122,8 @@ function projectApproval({ method, params, scope }: {
     kind: 'approval',
     title: string(params.reason) ?? 'Approval required',
     options,
-    input: safe({ command: params.command, permissions: params.permissions, cwd: params.cwd }),
+    // File-change prompts carry no command; their grant root and reason are what identifies the request.
+    input: safe({ command: params.command, permissions: params.permissions, cwd: params.cwd, grantRoot: params.grantRoot, reason: params.reason }),
   }
   /** Encode an SDK answer against this request's advertised decisions; absent/invalid answers cancel or grant no permissions, without I/O. */
   const encode = (answer: InteractionResponse | null) => {
