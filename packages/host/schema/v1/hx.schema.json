@@ -140,6 +140,10 @@
           "type": "string",
           "minLength": 1
         },
+        "backgroundTaskCount": {
+          "type": "integer",
+          "minimum": 0
+        },
         "archived": {
           "type": "boolean"
         },

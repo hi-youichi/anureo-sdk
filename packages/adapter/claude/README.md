@@ -86,6 +86,12 @@ The session stream exposes that reply as a separate turn. When Claude reports
 its origin, the final `agentMessage` carries
 `extensions.native.origin.kind === 'task-notification'`.
 
+`session.snapshot.backgroundTaskCount` reports live, non-ambient background
+tasks. A turn can finish while the count is still positive. Claude Goal updates
+arrive as `session/goal` events independently of turn completion. When Claude
+removes a goal without reporting its outcome, its goal record has
+`status: 'ended'` inside the cleared state.
+
 ## Structured output
 
 Pass a self-contained draft-07 JSON Schema with `type: 'object'` at its root:

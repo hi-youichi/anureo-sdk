@@ -170,8 +170,9 @@ export class SqliteHostStore {
     return {ids,nextCursor:rows.length>limit?ids.at(-1)!:null};
   }
   publicSession(id:string):PublicSession {
-    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,...session}=this.session(id);
-    return {...session,pendingInteractions:this.interactions(id).filter(i=>i.state!=="resolved")};
+    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,backgroundTaskCount,...session}=this.session(id);
+    const live = session.status === "ready" || session.status === "running";
+    return {...session,...(live && backgroundTaskCount !== undefined ? { backgroundTaskCount } : {}),pendingInteractions:this.interactions(id).filter(i=>i.state!=="resolved")};
   }
   hasLegacySubagentActivity(id:string):boolean {
     return !!this.db.query('SELECT 1 FROM hx_events WHERE session_id=? AND type IN (?,?) AND json_extract(payload_json,?)=? LIMIT 1').get(id,'item/started','item/completed','$.event.payload.item.nativeType','subAgentActivity');
@@ -194,6 +195,7 @@ export class SqliteHostStore {
       if(safe.type==="session/state") {
         const state=safe.payload as SessionState;session.status=state.status;session.config=state.config;session.binding=state.binding;session.model=state.model;session.capabilities=state.capabilities;session.capabilityRevision=state.capabilityRevision;session.fastMode=state.fastMode;
         if(state.goal!==undefined)session.goal=state.goal;
+        session.backgroundTaskCount=state.backgroundTaskCount;
         this.applyMetadata(session,state.metadata);
       } else if(safe.type==="session/goal") {
         session.goal=safe.payload;

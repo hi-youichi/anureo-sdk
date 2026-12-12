@@ -904,13 +904,23 @@ test("interleaved child streams keep ownership and never replace the parent fina
   await runtime.dispose();
 });
 
-test('native lifecycle also correlates through the pinned official SDK and an actual child executable', async () => {
+test('the pinned official SDK forwards native Goal and background state from a child executable', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'claude native actual '));
-  const client = await createClient({ adapter: createClaudeAdapter({ command: fileURLToPath(new URL('../tests/fixtures/fake-claude.mjs', import.meta.url)), executableRuntime: 'node', stateDir: join(directory, 'state') }), identity: { adapterId: 'claude', runtimeConfigId: 'native' } });
+  const client = await createClient({ adapter: createClaudeAdapter({
+    command: fileURLToPath(new URL('../tests/fixtures/fake-claude.mjs', import.meta.url)),
+    executableRuntime: 'node',
+    stateDir: join(directory, 'state'),
+    env: { FAKE_GOAL_PROBE: '1' },
+  }), identity: { adapterId: 'claude', runtimeConfigId: 'native' } });
   try {
     const session = await client.sessions.create({ cwd: directory });
     const turn = await session.submit({ input: 'probe' }, { timeoutMs: 3000 });
     expect((await turn.result({ timeoutMs: 3000 })).text).toBe('external executable probe passed');
+    expect(session.snapshot).toMatchObject({
+      status: 'ready',
+      backgroundTaskCount: 1,
+      goal: { status: 'active', goal: { objective: 'Verify the output' } },
+    });
     await session.close();
   } finally { await client.dispose(); await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 }, 15_000);
@@ -933,8 +943,16 @@ function goalFactory(hold?: Promise<void>) {
 const goalInputs = (fake: ReturnType<typeof factory>) => fake.queries.flatMap(query => query.calls)
   .flatMap(call => call.method === 'input' ? [(call.value as SDKUserMessage).message.content] : []);
 
-test('goal set runs the native /goal command and the goal ends with its execution', async () => {
-  const fake = goalFactory();
+test('native goal and background task snapshots survive a foreground turn and settle independently', async () => {
+  const fake = factory(async (_, stream) => {
+    await stream.emit({ type: 'active_goal', value: { condition: 'all tests pass', set_at: 123 } });
+    await stream.text('Started verification');
+    await stream.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [
+      { task_id: 'check', task_type: 'local_bash' },
+      { task_id: 'watcher', task_type: 'monitor', ambient: true },
+    ] });
+    await stream.result('Waiting for verification');
+  });
   const client = await createClient({ adapter: createClaudeAdapter({ queryFactory: fake.queryFactory }), identity: { adapterId: 'claude', runtimeConfigId: 'goal' } });
   try {
     const session = await client.sessions.create({ cwd: process.cwd() });
@@ -945,12 +963,27 @@ test('goal set runs the native /goal command and the goal ends with its executio
 
     expect(await session.request('goal/set', { requestId: 'set', sessionId: session.id, goal: { objective: '  all tests pass  ' } })).toEqual({ goal: { objective: 'all tests pass' }, status: 'active' });
     expect(goalInputs(fake)).toEqual(['/goal all tests pass']);
-    // The loop runs as an unbound native execution; its completion ends the goal and publishes the settled state.
     await until(() => events.some(event => event.type === 'turn/completed'));
-    await until(() => session.snapshot.goal?.status === 'cleared');
-    expect(session.snapshot.goal).toEqual({ goal: { objective: 'all tests pass' }, status: 'cleared' });
-    const states = events.flatMap(event => event.type === 'session/state' && event.payload.goal ? [event.payload.goal.status] : []);
-    expect(states[0]).toBe('active'); expect(states.at(-1)).toBe('cleared');
+    const activeGoal = { goal: { objective: 'all tests pass', createdAt: 123 }, status: 'active' } as const;
+    expect(session.snapshot).toMatchObject({ status: 'ready', activeTurnIds: [], backgroundTaskCount: 1, goal: activeGoal });
+
+    const stream = fake.queries[0]!;
+    await stream.emit({ type: 'system', subtype: 'task_notification', task_id: 'check', status: 'completed' });
+    await stream.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    await until(() => session.snapshot.backgroundTaskCount === 0);
+    expect(events.filter(event => event.type === 'turn/started')).toHaveLength(1);
+    expect(session.snapshot.goal).toEqual(activeGoal);
+
+    await stream.emit({ type: 'result', subtype: 'success', origin: { kind: 'task-notification' }, is_error: false, result: 'Verification returned' });
+    await until(() => events.filter(event => event.type === 'turn/completed').length === 2);
+    const turnIds = events.flatMap(event => event.type === 'turn/started' ? [event.payload.turnId] : []);
+    expect(new Set(turnIds).size).toBe(2);
+    expect(session.snapshot.goal).toEqual(activeGoal);
+
+    await stream.emit({ type: 'active_goal', value: null });
+    const endedGoal = { goal: { ...activeGoal.goal, status: 'ended' }, status: 'cleared' } as const;
+    await until(() => events.some(event => event.type === 'session/goal' && event.payload.goal?.status === 'ended'));
+    expect(session.snapshot.goal).toEqual(endedGoal);
     await session.close(); await pump;
   } finally { await client.dispose(); }
 });

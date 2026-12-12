@@ -286,9 +286,8 @@ export class ClaudeBackendSession implements BackendSession {
   private config: JsonObject;
   private readonly effectiveConfig: JsonObject;
   private capabilityRevision = 1;
-  /** Goal as this adapter last confirmed it. The native CLI emits no goal event to SDK consumers, so
-   * completeTurn infers that a goal ended with the loop that ran it, and a resumed session starts without one. */
   private goalState?: GoalState;
+  private backgroundTaskCount = 0;
   private model?: string;
   private turns: Record<string, string> = {};
   private historySnapshots = new Map<string, { items: HistoryItem[]; source: NonNullable<HistoryPage["source"]> }>();
@@ -376,7 +375,7 @@ export class ClaudeBackendSession implements BackendSession {
   }
   /** Clone binding and config for state publications during initialization, configuration,
    * completion and conversation restore. Report running while an execution occupies the active slot. */
-  private snapshot(): SessionState { return { ...(this.sessionTitle !== undefined ? { metadata: { title: this.sessionTitle } } : {}), binding: structuredClone(this.binding), status: this.active ? "running" : "ready", config: structuredClone(this.config), capabilities: this.capabilities, capabilityRevision: this.capabilityRevision, ...(this.goalState ? { goal: structuredClone(this.goalState) } : {}), ...(this.model ? { model: this.model } : {}), ...(this.fastMode ? { fastMode: this.fastMode } : {}), activeTurnIds: this.active ? [this.active.id] : [] }; }
+  private snapshot(): SessionState { return { ...(this.sessionTitle !== undefined ? { metadata: { title: this.sessionTitle } } : {}), binding: structuredClone(this.binding), status: this.active ? "running" : "ready", config: structuredClone(this.config), capabilities: this.capabilities, capabilityRevision: this.capabilityRevision, ...(this.goalState ? { goal: structuredClone(this.goalState) } : {}), backgroundTaskCount: this.backgroundTaskCount, ...(this.model ? { model: this.model } : {}), ...(this.fastMode ? { fastMode: this.fastMode } : {}), activeTurnIds: this.active ? [this.active.id] : [] }; }
   /** Construct a generation-specific query for open, restoreConversation or replaceOutputFormat,
    * then start background pumping and await resumed-title refresh. Fresh mode opens the current native
    * ID as a new session; resume mode reopens its transcript. Factory/setup
@@ -385,6 +384,7 @@ export class ClaudeBackendSession implements BackendSession {
     const { mode } = start;
     if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
     const generation = ++this.generation;
+    this.backgroundTaskCount = 0;
     this.queryMode = mode;
     this.input = new BoundedEventQueue<SDKUserMessage>({ maxEvents: 64 });
     const options = this.sessionQueryOptions(start, generation);
@@ -463,6 +463,19 @@ export class ClaudeBackendSession implements BackendSession {
    * inputs before projecting the associated reply. Sink and store failures reject back to pump. */
   private async mapMessage(message: SDKMessage): Promise<void> {
     const value = record(message);
+    // The pinned native SDK streams active_goal even though its SDKMessage union omits it.
+    if (value.type === 'active_goal') {
+      await this.observeGoal(value.value);
+      return;
+    }
+    if (message.type === 'system' && message.subtype === 'background_tasks_changed') {
+      const count = message.tasks.filter(task => !task.ambient).length;
+      if (count !== this.backgroundTaskCount) {
+        this.backgroundTaskCount = count;
+        await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
+      }
+      return;
+    }
     const refused = str(value.refused_user_message_uuid);
     if (refused && this.nativeInputs.has(refused)) {
       await this.rejectInput(refused, { code: 'NATIVE_INPUT_REJECTED', message: 'Native input rejected' });
@@ -660,8 +673,11 @@ export class ClaudeBackendSession implements BackendSession {
   private async completeTurn(message: Extract<SDKMessage, { type: "result" }>, active: ActiveTurn): Promise<void> {
     const value = record(message);
     const { interrupted, error, resultText, structuredText } = this.terminalOutput(message, active, value);
-    const backgroundReply = record(message.origin).kind === "task-notification";
-    const origin = backgroundReply ? { origin: { kind: "task-notification" } } : undefined;
+    const nativeOrigin = record(message.origin);
+    const subkind = str(nativeOrigin.subkind);
+    const origin = nativeOrigin.kind === "task-notification"
+      ? { origin: { kind: "task-notification", ...(subkind ? { subkind } : {}) } }
+      : undefined;
     const textItems = [...active.output.values()].filter((item) => item.type === "agentMessage" && !item.parentItemId && item.status !== "completed");
     // Subagent child texts complete at turn end with commentary attribution; they never
     // compete with the parent loop for the final answer.
@@ -687,9 +703,6 @@ export class ClaudeBackendSession implements BackendSession {
     const usage = { provider: "claude", scope: "turn" as const, source: "native" as const, ...(typeof nativeUsage.input_tokens === "number" ? { input: nativeUsage.input_tokens } : {}), ...(typeof nativeUsage.output_tokens === "number" ? { output: nativeUsage.output_tokens } : {}), ...(typeof nativeUsage.cache_read_input_tokens === "number" ? { cacheRead: nativeUsage.cache_read_input_tokens } : {}), ...(typeof nativeUsage.cache_creation_input_tokens === "number" ? { cacheWrite: nativeUsage.cache_creation_input_tokens } : {}) };
     await this.sink.emit({ type: "usage/updated", payload: usage }, { turnId: active.id });
     const failed = error !== undefined;
-    // The native Stop hook blocks the loop's final stop until the goal is met, impossible or cleared, so a
-    // finished (or failed) execution ends the goal. An interrupt leaves it set for the user to resume or clear.
-    if (this.goalState?.status === 'active' && !interrupted) this.goalState = { goal: this.goalState.goal, status: 'cleared' };
     for (const pending of active.output.values()) {
       if (pending.type !== "toolCall" || pending.kind !== "fileChange" || pending.status === "completed" || pending.status === "failed") continue;
       const item: Item = { ...pending, status: active.stoppedTools.get(pending.id) ?? (interrupted ? "interrupted" : failed ? "failed" : undefined) };
@@ -1107,10 +1120,7 @@ export class ClaudeBackendSession implements BackendSession {
       } catch (cause) { this.nativeInputs.delete(userUuid); throw cause; }
     } finally { if (changing) this.switchingOutput = false; }
   }
-  /** Start a native `/goal` loop. The CLI judges the condition with a session Stop hook and keeps the model
-   * working until it holds, so the command runs as an ordinary execution that ends in completeTurn. Reject
-   * invalid objectives and busy sessions before anything reaches the CLI; a set while work is running would
-   * race the loop's own Stop-hook evaluation. */
+  /** Start the native goal loop. Its execution and its goal updates arrive independently. */
   private async setGoal({ goal }: AhpRequestMap['goal/set']): Promise<GoalState> {
     const objective = typeof goal.objective === 'string' ? goal.objective.trim() : '';
     if (!objective || [...objective].length > MAX_GOAL_OBJECTIVE_CHARACTERS || GOAL_CLEAR_WORDS.has(objective.toLowerCase())) {
@@ -1132,10 +1142,31 @@ export class ClaudeBackendSession implements BackendSession {
     if (this.reverting) throw new HarnessSdkError('SESSION_BUSY', 'Claude goal cannot change during revert');
     this.input.push({ type: 'user', uuid: randomUUID(), session_id: this.nativeId, message: { role: 'user', content: text }, parent_tool_use_id: null, priority: 'next' });
   }
-  /** Record the confirmed goal and publish it with the settled session state before returning the result. */
+  private async observeGoal(value: unknown): Promise<void> {
+    const previous = this.goalState;
+    if (value === null) {
+      // The native event confirms removal of the goal without identifying the outcome.
+      if (previous?.status !== 'cleared') {
+        const goal = previous?.goal ? { ...previous.goal, status: 'ended' } : null;
+        await this.publishGoal({ goal, status: 'cleared' });
+      }
+      return;
+    }
+    const native = record(value);
+    if (typeof native.condition !== 'string' || !native.condition.trim()) return;
+    const goal: GoalState = {
+      status: 'active',
+      goal: {
+        objective: native.condition,
+        ...(typeof native.set_at === 'number' && Number.isFinite(native.set_at) ? { createdAt: native.set_at } : {}),
+      },
+    };
+    if (!isDeepStrictEqual(goal, previous)) await this.publishGoal(goal);
+  }
+
   private async publishGoal(goal: GoalState): Promise<GoalState> {
     this.goalState = goal;
-    await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
+    await this.sink.emit({ type: 'session/goal', payload: goal });
     return structuredClone(goal);
   }
   /** Drain and replace the query for submitInput before enqueueing its input. Reject startup or

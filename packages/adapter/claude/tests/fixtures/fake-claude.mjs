@@ -106,6 +106,13 @@ async function run() {
       }
       const content = frame.message?.content;
       const prompt = typeof content === 'string' ? content : content?.filter(block => block.type === 'text').map(block => block.text).join('\n');
+      if (process.env.FAKE_GOAL_PROBE === '1') {
+        send({ type: 'active_goal', value: { condition: 'Verify the output', set_at: 123 }, session_id: sessionId });
+        send({
+          type: 'system', subtype: 'background_tasks_changed', session_id: sessionId,
+          tasks: [{ task_id: 'shell', task_type: 'local_bash', description: 'Fixture verification' }],
+        });
+      }
       const structuredOutput = schemaProbe && outputSchema ? answer?.(prompt) ?? { answer: outputSchema.properties?.answer?.const ?? 42 } : undefined;
       sendTurn({ sessionId, userUuid: frame.uuid, structuredOutput });
     }

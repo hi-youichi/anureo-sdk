@@ -995,6 +995,7 @@ export class HarnessHost {
   private installLive(record:SessionRecord,live:LiveSession):void {
     this.store.clearEvidence(record.id,record.bindingGeneration??1,"session");
     const snapshot=live.session.snapshot,redactor=this.redactor(record.id);
+    record.backgroundTaskCount = snapshot.backgroundTaskCount;
     if(record.adapterId==="hermes"&&snapshot.model&&typeof snapshot.config.model==="string"){
       // The native snapshot is authoritative before Hermes publishes its first live state event.
       const state=redactor.state(snapshot);

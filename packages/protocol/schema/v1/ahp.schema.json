@@ -781,6 +781,11 @@
         "goal": {
           "$ref": "#/$defs/GoalState"
         },
+        "backgroundTaskCount": {
+          "description": "Number of live, non-ambient background tasks reported by the current runtime. Zero is an observed empty set, and omission means the count is unavailable.",
+          "type": "integer",
+          "minimum": 0
+        },
         "fastMode": {
           "type": "object",
           "description": "Native fast-mode outcome: the requested setting may be on while the runtime reports it off, with a reason.",

@@ -8,8 +8,14 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-12
+
 - Add `const NAME = <literal>` declarations to the Workflow DSL, usable as step binding values.
 - Add `"""` multi-line text blocks to the Workflow DSL, with closing-delimiter indentation stripping.
+- Ignore Claude keepalive pings, handle ended steer targets, and default model discovery to the session cwd in `@anureo/adapter-claude`.
+- Track Claude Goals and background tasks independently of foreground turns. Report a confirmed Goal removal with an unconfirmed outcome when Claude supplies no completion reason.
+- Harden Codex session, JSONL, mapping, and subagent history handling in `@anureo/adapter-codex`.
+- Expose the model provider and availability in the Hermes model catalog, tracking the display model separately from its exact provider route in Host session state and queue restores.
 
 ## [0.3.25] - 2026-12-11
 
