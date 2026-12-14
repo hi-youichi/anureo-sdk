@@ -2,6 +2,17 @@ import { resolve } from 'node:path'
 import { spawnHarnessProcess, type HarnessProcess } from '@anureo/sdk/process'
 import { createHermesAdapter, type HermesAdapterOptions } from '../src'
 
+/**
+ * Await a rejection before applying synchronous matchers. `expect(promise).rejects` blocks the
+ * event loop while it waits on Bun's Windows runner, which starves the child-process and socket
+ * I/O the operation depends on until the request times out. Resolves with the original cause and
+ * rejects if the operation succeeds instead.
+ */
+export async function rejectionOf(operation: Promise<unknown>): Promise<unknown> {
+  try { await operation } catch (cause) { return cause }
+  throw new Error('Expected the operation to reject')
+}
+
 /** Shared gateway executable used by Hermes wire/resource tests and the Node launcher fixture. */
 export const fixture = resolve(import.meta.dir, 'fixtures/fake-hermes.mjs')
 /**

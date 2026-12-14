@@ -86,6 +86,18 @@ test('reasoning and tool output deltas account for absent and replaced fields', 
 });
 
 /** Fill the exact byte limit, then reject another chunk; neither retained text nor accounting may change. */
+test('keeps the two provisional reasoning fields and their byte accounting independent', () => {
+  const item: Item = { id: 'r', type: 'reasoning' };
+  const expected = { ...item, summary: 'Summary', text: 'Details' };
+  const accumulator = new ResultAccumulator(bytes(expected), 1);
+  accumulator.accept(event({ type: 'item/started', payload: { item } }));
+  for (const [kind, text] of [['reasoningSummary', 'Sum'], ['text', 'De'], ['reasoningSummary', 'mary'], ['text', 'tails']] as const) {
+    accumulator.accept(event({ type: 'item/delta', payload: { itemId: item.id, kind, text } }));
+  }
+  expect(accumulator.size).toBe(bytes(expected));
+  expect(accumulator.finish(terminal).items).toEqual([expected]);
+});
+
 test('a rejected text delta leaves the retained result and its budget unchanged', () => {
   const item: Item = { id: 'answer', type: 'agentMessage', phase: 'final', text: 'start' };
   const expected = { ...item, text: 'start\n"end' };

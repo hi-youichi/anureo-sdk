@@ -85,5 +85,5 @@ exact-turn interruption. Unsupported surfaces remain capability gated.
 The recorded live check covered one model turn on Hermes
 `v0.23.1+2913.gbba2061`. Live multi-turn, approval, interrupt and replay
 scenarios remain unverified. See the [gateway example](examples/hermes.ts)
-for configuration and cleanup and the [adapter tests](packages/adapter/hermes/tests/conformance.test.ts)
+for configuration and cleanup and the [adapter tests](packages/adapter/hermes/tests/conformance.process.test.ts)
 for fixture coverage.

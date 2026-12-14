@@ -6,6 +6,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { itemStatus, json, mapItems, mapTurnError, mapUsage, nativeInput, safe } from '../src/mapping'
 import { record, string } from '../src/native-values'
 
+test('native history keeps summary separate from reasoning text and reads item timing evidence', () => {
+  const raw = { id: 'r', type: 'reasoning', summary: ['summary', 'second'], content: ['raw'] }
+  expect(mapItems(raw, true, true, { startedAtMs: 1_000, completedAtMs: 3_000 })).toMatchObject([{
+    type: 'reasoning', summary: 'summary\nsecond', text: 'raw', startedAt: '1970-01-01T00:00:01.000Z', durationMs: 2_000,
+    extensions: { codexReasoning: true },
+  }])
+})
+
 describe('native input mapping', () => {
   /** Assert mixed-block ordering and URL precedence without requiring the mentioned file to exist. */
   test('text, inline images, remote images and file mentions map to native records', () => {

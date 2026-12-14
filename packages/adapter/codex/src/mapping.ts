@@ -67,7 +67,7 @@ function nativeSubagentEvidence(raw: NativeRecord, state: NativeRecord, nativeSt
   return Object.keys(evidence).length ? safe(evidence) as JsonObject : undefined
 }
 
-export function mapItems(value: unknown, completed: boolean, history = false, timing: { startedAtMs?: unknown } = {}): Item[] {
+export function mapItems(value: unknown, completed: boolean, history = false, timing: { startedAtMs?: unknown; completedAtMs?: unknown } = {}): Item[] {
   const raw = record(value)
   const id = string(raw.id)
   if (!id) throw new HarnessSdkError('PROTOCOL_ERROR', 'Native item lacks identity')
@@ -88,6 +88,7 @@ export function mapItems(value: unknown, completed: boolean, history = false, ti
     case 'reasoning': return [{
       ...common,
       type: 'reasoning',
+      extensions: { codexReasoning: true },
       text: reasoningText(raw.content),
       summary: reasoningText(raw.summary),
     }]
@@ -138,6 +139,7 @@ export function mapItems(value: unknown, completed: boolean, history = false, ti
     case 'dynamicToolCall': return [dynamicToolItem(raw, common)]
     case 'webSearch': return [{
       ...common,
+      ...toolExtensions(raw),
       type: 'toolCall',
       kind: 'web',
       title: string(raw.query) ?? 'Web search',
@@ -168,16 +170,18 @@ function itemMetadata(raw: NativeRecord, options: {
   id: string
   status: ReturnType<typeof itemStatus>
   history: boolean
-  timing: { startedAtMs?: unknown }
+  timing: { startedAtMs?: unknown; completedAtMs?: unknown }
 }): ItemMetadata {
   const startedAtMs = options.timing.startedAtMs ?? raw.startedAtMs
   const date = typeof startedAtMs === 'number' && startedAtMs >= 0 ? new Date(startedAtMs) : undefined
   const startedAt = date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined
+  const completedAtMs = options.timing.completedAtMs ?? raw.completedAtMs
+  const duration = raw.durationMs ?? (startedAt !== undefined && typeof completedAtMs === 'number' ? completedAtMs - Date.parse(startedAt) : undefined)
   return {
     id: options.id,
     ...(!options.history || raw.status !== undefined ? { status: options.status } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(typeof raw.durationMs === 'number' ? { durationMs: raw.durationMs } : {}),
+    ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
   }
 }
 

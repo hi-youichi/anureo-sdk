@@ -305,6 +305,13 @@ function respondToPrompt(session, method, params) {
   return { status: 'resolved', prompt_id: params.prompt_id }
 }
 
+/** Failed `prompt.submit` replies by scenario; each runs after the fixture has recorded and published the admission. */
+const submitFailures = {
+  'submit-storage-error': (socket, id) => refuse(socket, id, 'storage_unavailable'),
+  'submit-internal-error': (socket, id) => send(socket, { jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } }),
+  'submit-malformed-error': (socket, id) => send(socket, { jsonrpc: '2.0', id, error: {} }),
+}
+
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0,
   /** Serve ticket attachment, authenticated upgrades and fixture inspection/control without mutating SDK observations directly. */
   async fetch(req, server) {
@@ -341,13 +348,19 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0,
       const frame = JSON.parse(String(raw))
       if (frame.method) {
         try {
+          const failSubmit = frame.method === 'prompt.submit' ? submitFailures[scenario] : undefined
+          if (failSubmit) {
+            // Write the failed reply and the admission evidence in one burst, reply first. The client reads
+            // frames one per event-loop turn on Windows: with the evidence first, its event handler
+            // reconciles the admission and closes the channel (CONNECTION_CLOSED) or the submit resolves
+            // as accepted, so the native error this scenario exists to surface never reaches the caller.
+            let dispatched
+            socket.cork(() => { failSubmit(socket, frame.id); dispatched = dispatchRequest(socket, frame.method, frame.params ?? {}) })
+            await dispatched
+            return
+          }
           const result = await dispatchRequest(socket, frame.method, frame.params ?? {})
-          if (frame.method === 'prompt.submit' && scenario === 'submit-storage-error') refuse(socket, frame.id, 'storage_unavailable')
-          else if (frame.method === 'prompt.submit' && scenario === 'submit-internal-error') {
-            send(socket, { jsonrpc: '2.0', id: frame.id, error: { code: -32603, message: 'internal error' } })
-          } else if (frame.method === 'prompt.submit' && scenario === 'submit-malformed-error') {
-            send(socket, { jsonrpc: '2.0', id: frame.id, error: {} })
-          } else if (result !== NO_REPLY) reply(socket, frame.id, result)
+          if (result !== NO_REPLY) reply(socket, frame.id, result)
         } catch (cause) { refuse(socket, frame.id, typeof cause === 'string' ? cause : 'invalid_params') }
       } else {
         responses.push(frame)

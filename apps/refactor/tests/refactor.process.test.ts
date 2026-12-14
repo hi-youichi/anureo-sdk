@@ -1,7 +1,7 @@
 // Exercises public sequencing, checkpoints and failure gates through refactorCode.
 import { expect, test } from 'bun:test'
 import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createClient, HarnessSdkError, type StructuredOutputToolDefinition } from '@anureo/sdk'
 import { createPiAdapter } from '@anureo/adapter-pi'
 import { fakeFactory } from '../../../packages/adapter/pi/tests/fake-host'
@@ -66,7 +66,8 @@ test('each agent has a worktree and module sessions overlap on the same post-des
   let runningModules = 0
   const context = await fixture(async (prompt, cwd) => {
     worktrees.push(cwd)
-    expect((await git(cwd, 'rev-parse', '--show-toplevel')).trim()).toBe(cwd)
+    // Git prints forward slashes on Windows; compare as native paths.
+    expect(resolve((await git(cwd, 'rev-parse', '--show-toplevel')).trim())).toBe(resolve(cwd))
     const module = moduleOf(prompt)
     order.push(module ? `module:${module}` : kind(prompt))
     if (prompt.startsWith(DESIGN)) {

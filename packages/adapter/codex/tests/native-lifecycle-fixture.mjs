@@ -40,9 +40,12 @@ function acceptInput({ params, text }) {
   });
   const result = { turn: { id: acceptedInputCount === 1 ? 'actual' : params.clientUserMessageId } };
   if (text === 'reasoning first') {
-    const item = { id: 'reasoning', type: 'reasoning', summary: ['summary'], content: [] };
-    event('item/reasoning/summaryTextDelta', { turnId: 'actual', itemId: item.id, delta: 'summary' });
-    event('item/started', { turnId: 'actual', item });
+    const item = { id: 'reasoning', type: 'reasoning', summary: ['summary', 'second'], content: ['raw'] };
+    event('item/reasoning/summaryTextDelta', { turnId: 'actual', itemId: item.id, summaryIndex: 0, delta: 'sum' });
+    event('item/started', { turnId: 'actual', item: { ...item, summary: [], content: [] } });
+    event('item/reasoning/textDelta', { turnId: 'actual', itemId: item.id, contentIndex: 0, delta: 'raw' });
+    event('item/reasoning/summaryTextDelta', { turnId: 'actual', itemId: item.id, summaryIndex: 1, delta: 'second' });
+    event('item/reasoning/summaryTextDelta', { turnId: 'actual', itemId: item.id, summaryIndex: 0, delta: 'mary' });
     event('item/completed', { turnId: 'actual', item });
     completeJoinedTurn();
   }

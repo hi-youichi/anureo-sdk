@@ -94,12 +94,35 @@ export async function createAgentWorktree(baseline: WorktreeBaseline): Promise<A
  * propagates it to planning. */
 export async function removeAgentWorktree(baseline: WorktreeBaseline, worktree: AgentWorktree): Promise<void> {
   try {
-    await baseline.updateWorktreeRegistry(() => git(baseline.root, 'worktree', 'remove', '--force', worktree.root))
+    await baseline.updateWorktreeRegistry(async () => {
+      await detachLinks(worktree.root)
+      return git(baseline.root, 'worktree', 'remove', '--force', worktree.root)
+    })
     await rm(worktree.directory, { recursive: true, force: true })
   } catch (cause) {
     throw Object.assign(new Error(`Could not remove refactor worktree at ${worktree.root}`, { cause }), {
       code: 'RESOURCE_RELEASE_FAILED',
     })
+  }
+}
+
+/** Remove every symlink and junction under a checkout without touching its target. On Windows,
+ * `git worktree remove` recurses through junctions and deletes the files they point at, such as a
+ * linked node_modules outside the checkout. POSIX Git never follows symlinks, so only Windows
+ * pays for the walk. Missing directories are skipped; other filesystem failures reject. */
+async function detachLinks(root: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  const directories = [root]
+  for (const directory of directories) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code !== 'ENOENT') throw cause
+      return []
+    })
+    for (const entry of entries) {
+      const path = join(directory, entry.name)
+      if (entry.isSymbolicLink()) await rm(path, { recursive: true, force: true })
+      else if (entry.isDirectory()) directories.push(path)
+    }
   }
 }
 

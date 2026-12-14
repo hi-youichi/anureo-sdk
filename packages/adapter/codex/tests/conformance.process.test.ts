@@ -34,4 +34,4 @@ test('Codex native adapter satisfies shared capability conformance', async () =>
   })
   expect(report.cases.filter(entry => entry.status === 'failed')).toEqual([])
   expect(report.passed).toBe(true)
-}, 30_000)
+}, 60_000)

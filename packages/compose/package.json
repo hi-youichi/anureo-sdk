@@ -20,7 +20,9 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit --pretty false",
-    "test": "bun test src"
+    "test": "bun test --path-ignore-patterns '**/*.process.test.ts' src",
+    "test:process": "bun test .process.test.ts",
+    "test:all": "bun test src"
   },
   "dependencies": {
     "@anureo/sdk": "workspace:*",

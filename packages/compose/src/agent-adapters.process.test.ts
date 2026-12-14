@@ -12,6 +12,12 @@ import { createPiAdapter } from '@anureo/adapter-pi'
 import { fakeFactory } from '../../adapter/pi/tests/fake-host'
 import { agent, parallel } from './index'
 
+/** Await a rejection before applying synchronous matchers: `expect(promise).rejects` stalls child-process I/O on Bun's Windows runner until the request times out. */
+async function rejectionOf(operation: Promise<unknown>): Promise<unknown> {
+  try { await operation } catch (cause) { return cause }
+  throw new Error('Expected the operation to reject')
+}
+
 const fakeClaude = fileURLToPath(new URL('../../adapter/claude/tests/fixtures/fake-claude.mjs', import.meta.url))
 
 test('Zod agent crosses the official Claude SDK and a real JSONL process in fresh native sessions', async () => {
@@ -43,7 +49,7 @@ test('Claude nominal success without native structured_output never falls back t
     command: fakeClaude, executableRuntime: 'node', stateDir: cwd,
   }), identity: { adapterId: 'claude', runtimeConfigId: 'missing' } })
   try {
-    await expect(agent('missing', { client, cwd, schema: z.object({ answer: z.number() }) })).rejects.toMatchObject({ code: 'CLAUDE_STRUCTURED_OUTPUT_MISSING' })
+    expect(await rejectionOf(agent('missing', { client, cwd, schema: z.object({ answer: z.number() }) }))).toMatchObject({ code: 'CLAUDE_STRUCTURED_OUTPUT_MISSING' })
   } finally {
     await releaseNativeFixture(client, cwd)
   }
@@ -80,8 +86,8 @@ test('workflow Zod output uses MCP and retains local refinement failures', async
     const schema = z.object({ sum: z.number().int() })
     const value = await agent('17 + 25', { ...options, schema })
     expect(value).toEqual({ sum: 42 })
-    await expect(agent('17 + 25', { ...options, schema: schema.refine(value => value.sum < 0) }))
-      .rejects.toMatchObject({ code: 'AGENT_STRUCTURED_OUTPUT_INVALID', outcomeUnknown: false })
+    expect(await rejectionOf(agent('17 + 25', { ...options, schema: schema.refine(value => value.sum < 0) })))
+      .toMatchObject({ code: 'AGENT_STRUCTURED_OUTPUT_INVALID', outcomeUnknown: false })
   } finally { await client.dispose() }
 })
 
@@ -103,8 +109,8 @@ test('workflow schema uses direct Pi tools and retains Zod refinement validation
     const options = { client, cwd: process.cwd() }
     const schema = z.object({ sum: z.number().int() })
     expect(await agent('17 + 25', { ...options, schema })).toEqual({ sum: 42 })
-    await expect(agent('17 + 25', { ...options, schema: schema.refine(value => value.sum < 0) }))
-      .rejects.toMatchObject({ code: 'AGENT_STRUCTURED_OUTPUT_INVALID', outcomeUnknown: false })
+    expect(await rejectionOf(agent('17 + 25', { ...options, schema: schema.refine(value => value.sum < 0) })))
+      .toMatchObject({ code: 'AGENT_STRUCTURED_OUTPUT_INVALID', outcomeUnknown: false })
     expect(fake.opens.every(open => !Object.hasOwn(open, 'mcpServers'))).toBe(true)
   } finally { await client.dispose() }
 })

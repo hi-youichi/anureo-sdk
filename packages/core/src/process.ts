@@ -351,31 +351,25 @@ async function signalGroupWithExitRace(group: number, signal: NodeJS.Signals): P
 }
 
 /**
- * Stop the Windows tree for terminateTree. Attempt graceful taskkill while the child is still
- * running. Escalate immediately if that attempt fails and exit is still pending, or after the
- * grace period if the child remains alive. Forced taskkill failures reject teardown.
+ * Stop the Windows tree for terminateTree. Harness children are console-less (piped stdio, hidden
+ * window), and a non-forced taskkill can only post WM_CLOSE to windows, so it always fails for them
+ * with code 128 after about 0.7 s. Force the tree directly. Wait out the grace period for the exit
+ * event and force again if the child is still alive. Forced taskkill failures reject teardown.
  */
 async function terminateWindowsTree(pid: number, timeoutMs: number, didExit: () => boolean): Promise<void> {
-  if (!didExit()) {
-    try {
-      await windowsKillTree(pid, 'graceful');
-    } catch {
-      // Console-less Windows children may reject non-forced taskkill, so retry while alive.
-      if (!didExit()) await windowsKillTree(pid, 'force');
-    }
-  }
+  if (!didExit()) await windowsKillTree(pid);
   const deadline = Date.now() + timeoutMs;
   while (!didExit() && Date.now() < deadline) await delay(10);
-  if (!didExit()) await windowsKillTree(pid, 'force');
+  if (!didExit()) await windowsKillTree(pid);
 }
 
 /**
  * Run shell-free taskkill for terminateWindowsTree. Reject if the tool fails to start or exits
  * unsuccessfully while the original PID is still present.
  */
-async function windowsKillTree(pid: number, mode: 'graceful' | 'force'): Promise<void> {
+async function windowsKillTree(pid: number): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', ...(mode === 'force' ? ['/F'] : [])], {
+    const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
       stdio: 'ignore', windowsHide: true, shell: false,
     });
     killer.once('error', reject);

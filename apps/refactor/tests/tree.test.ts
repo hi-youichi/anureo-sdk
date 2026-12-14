@@ -63,7 +63,8 @@ test('validation copies ignored in-repository dependency targets and rebases wor
   await writeFile(join(installed, 'installed.txt'), 'dependency content')
   await symlink(cwd, join(installed, 'workspace'), 'junction')
   await symlink(installed, join(cwd, 'node_modules'), 'junction')
-  await writeFile(join(cwd, '.gitignore'), '.anureo/\n.deps/\n')
+  // Real projects ignore node_modules. Git on Windows lists a junction's contents as untracked files, unlike a POSIX symlink.
+  await writeFile(join(cwd, '.gitignore'), '.anureo/\n.deps/\nnode_modules\n')
   await withWorktreeBaseline(cwd, async baseline => {
     const worktree = await createAgentWorktree(baseline)
     try {
@@ -75,6 +76,22 @@ test('validation copies ignored in-repository dependency targets and rebases wor
       await removeAgentWorktree(baseline, worktree)
     }
   })
+})
+
+/** Windows Git recurses through junctions on `worktree remove`; the release must unlink them first. */
+test('releasing a checkout leaves the targets of its dependency links intact', async () => {
+  const { cwd } = await fixture()
+  const external = await temporary()
+  await writeFile(join(external, 'kept.txt'), 'shared dependency')
+  await withWorktreeBaseline(cwd, async baseline => {
+    const worktree = await createAgentWorktree(baseline)
+    await symlink(external, join(worktree.root, 'linked'), 'junction')
+    await mkdir(join(worktree.root, 'nested'))
+    await symlink(external, join(worktree.root, 'nested', 'linked'), 'junction')
+    await removeAgentWorktree(baseline, worktree)
+    expect(await lstat(worktree.root).catch(() => undefined)).toBeUndefined()
+  })
+  expect(await readFile(join(external, 'kept.txt'), 'utf8')).toBe('shared dependency')
 })
 
 test('shell and argv validation commands use their checkout despite inherited Git selectors', async () => {

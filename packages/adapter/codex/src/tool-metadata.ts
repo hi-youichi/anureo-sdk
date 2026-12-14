@@ -14,6 +14,8 @@ export function toolExtensions(raw: NativeRecord): Pick<ToolCallItem, 'extension
   }
 
   const extensions: JsonObject = {}
+  const phaseId = string(record(raw.activityPhase).id)
+  if (phaseId?.trim()) extensions.codexActivityPhase = { id: phaseId }
   if (Object.keys(execution).length) extensions.toolExecution = execution
   if (raw.type === 'mcpToolCall') {
     const metadata = mcpDisplayMetadata(raw)

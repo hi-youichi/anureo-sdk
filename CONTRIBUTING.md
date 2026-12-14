@@ -20,8 +20,13 @@ bun run generate:check     # generated types match the JSON Schema
 bun run protocol:check     # schema fixtures
 bun run typecheck          # strict NodeNext, all packages
 bun run typecheck:tooling  # examples
-bun test --timeout 15000 packages
+bun run test:all          # everything, including tests that launch child processes
 ```
+
+For a quick loop, `bun run test` skips the tests that start real child processes (fake
+CLIs, MCP bridges, Git worktrees). Those live in files named `*.process.test.ts`, and
+`bun run test:process` runs only them. Name a new test file `*.process.test.ts` when most
+of its tests spawn a process. Each package also has `test`, `test:process` and `test:all`.
 
 Examples use configured, authenticated backends and are run manually. Run
 `bun run example` for the Codex greeting example; CI checks example types.

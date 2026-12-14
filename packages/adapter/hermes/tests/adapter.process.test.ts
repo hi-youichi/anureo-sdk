@@ -4,7 +4,7 @@ import { createClient, type Client, type InteractionHandlers, type Session } fro
 import { spawnHarnessProcess } from '@anureo/sdk/process'
 import type { AhpEvent } from '@anureo/protocol'
 import { hermesProviderModelId, type HermesAdapterOptions } from '../src'
-import { startFake, until } from './helpers'
+import { startFake, until, rejectionOf } from './helpers'
 
 /** Run assertions with an initialized client, then dispose client observation before stopping the fixture owner. */
 async function withFixture(
@@ -87,8 +87,8 @@ test.each(['goal', 'goal-ack-lost'])('Hermes Goal starts exactly one native kick
 test.each(['old-contract', 'code-mismatch', 'legacy', 'bad-stdout'])('incompatible or malformed %s fails before session creation', async scenario => {
   const fixture = await startFake(scenario)
   try {
-    await expect(createClient({ adapter: fixture.adapter({ env: { ...(scenario === 'legacy' ? { FAKE_HERMES_LEGACY: '1' } : {}), ...(scenario === 'bad-stdout' ? { FAKE_HERMES_BAD_STDOUT: '1' } : {}) } }),
-      identity: { adapterId: 'hermes', runtimeConfigId: 'test' } })).rejects.toMatchObject({ code: scenario === 'code-mismatch' ? 'HERMES_GATEWAY_CODE_MISMATCH' : scenario === 'bad-stdout' ? 'PROTOCOL_ERROR' : 'HERMES_GATEWAY_UNSUPPORTED' })
+    expect(await rejectionOf(createClient({ adapter: fixture.adapter({ env: { ...(scenario === 'legacy' ? { FAKE_HERMES_LEGACY: '1' } : {}), ...(scenario === 'bad-stdout' ? { FAKE_HERMES_BAD_STDOUT: '1' } : {}) } }),
+      identity: { adapterId: 'hermes', runtimeConfigId: 'test' } }))).toMatchObject({ code: scenario === 'code-mismatch' ? 'HERMES_GATEWAY_CODE_MISMATCH' : scenario === 'bad-stdout' ? 'PROTOCOL_ERROR' : 'HERMES_GATEWAY_UNSUPPORTED' })
     expect((await fixture.state()).creates).toBe(0)
   } finally { await fixture.dispose() }
 })
@@ -96,12 +96,12 @@ test.each(['old-contract', 'code-mismatch', 'legacy', 'bad-stdout'])('incompatib
 test('unsupported instructions, permissions, MCP and output constraints are rejected before native mutation', async () => {
   await withFixture('lifecycle', async (fixture, client) => {
     for (const extra of [{ instructions: 'system instructions' }, { permissionMode: 'read-only' }, { mcpServers: [] }, { config: { arbitrary: true } }]) {
-      await expect(client.sessions.create({ cwd: tmpdir(), ...extra })).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED', ...('instructions' in extra ? { details: { capability: 'session.instructions' } } : {}) })
+      expect(await rejectionOf(client.sessions.create({ cwd: tmpdir(), ...extra }))).toMatchObject({ code: 'CAPABILITY_UNSUPPORTED', ...('instructions' in extra ? { details: { capability: 'session.instructions' } } : {}) })
     }
     expect((await fixture.state()).creates).toBe(0)
     const session = await client.sessions.create({ cwd: tmpdir() })
-    await expect(session.submit({ input: 'hello', outputSchema: { type: 'object' } })).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
-    await expect(session.submit({ input: [{ type: 'file', uri: 'file:///tmp/test' }] })).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    expect(await rejectionOf(session.submit({ input: 'hello', outputSchema: { type: 'object' } }))).toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    expect(await rejectionOf(session.submit({ input: [{ type: 'file', uri: 'file:///tmp/test' }] }))).toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
     expect((await fixture.state()).inputs).toHaveLength(0)
   })
 })
@@ -179,7 +179,7 @@ test('conflicting streamed overlap fails observation without fabricating termina
     const session = await client.sessions.create({ cwd: tmpdir() }), read = collect(session)
     try {
       const turn = await session.submit({ input: 'stream once' })
-      await expect(turn.result()).rejects.toMatchObject({ code: 'PROTOCOL_ERROR', outcomeUnknown: true })
+      expect(await rejectionOf(turn.result())).toMatchObject({ code: 'PROTOCOL_ERROR', outcomeUnknown: true })
       expect(read.events.some(event => event.type === 'turn/completed')).toBe(false)
       expect((await fixture.state()).inputs).toHaveLength(1)
     } finally { await read.stop() }
@@ -215,7 +215,7 @@ test('closing active observation leaves the shared owner running and its session
     const session = await client.sessions.create({ cwd: tmpdir() }), reference = session.reference
     const turn = await session.submit({ input: 'first' })
     expect(await session.close()).toEqual({ closed: true, observationClosed: true, executionStopped: 'unconfirmed' })
-    await expect(turn.result()).rejects.toMatchObject({ code: 'OBSERVATION_CLOSED', outcomeUnknown: true })
+    expect(await rejectionOf(turn.result())).toMatchObject({ code: 'OBSERVATION_CLOSED', outcomeUnknown: true })
     expect((await fixture.state()).active).toBe(1)
     const resumed = await client.sessions.resume(reference)
     expect(resumed.binding.nativeRef).toEqual(reference.binding.nativeRef)
@@ -340,7 +340,7 @@ test('cancelling an unclaimed native queued row rejects submission without fabri
       const second = session.submit({ input: 'x'.repeat(2048) }); void second.catch(() => {})
       await until(async () => read.events.some(event => event.type === 'submission/status' && event.payload.status === 'queued'))
       await fixture.control('cancelQueued')
-      await expect(second).rejects.toMatchObject({ code: 'INPUT_CANCELLED' })
+      expect(await rejectionOf(second)).toMatchObject({ code: 'INPUT_CANCELLED' })
       expect(read.events.filter(value => value.type === 'turn/started')).toHaveLength(1)
       const third = session.submit({ input: 'y'.repeat(2048) }); void third.catch(() => {})
       await until(async () => (await fixture.state()).inputs.length === 3)
@@ -420,10 +420,10 @@ test('Hermes session model changes remain session-scoped, survive resume, and re
     const changed = await session.request('session/config/set', { requestId: 'model', sessionId: session.id, patch: { model: 'next-model' } })
     expect(changed.model).toBe('next-model'); expect(changed.config.model).toBe('next-model')
     for (const model of ['x --global', '--global', 'reset', '']) {
-      await expect(session.request('session/config/set', { requestId: `bad-${model}`, sessionId: session.id, patch: { model } })).rejects.toMatchObject({ code: 'INVALID_PARAMS' })
+      expect(await rejectionOf(session.request('session/config/set', { requestId: `bad-${model}`, sessionId: session.id, patch: { model } }))).toMatchObject({ code: 'INVALID_PARAMS' })
     }
-    await expect(session.request('session/config/set', { requestId: 'refused', sessionId: session.id, patch: { model: 'refused' } })).rejects.toBeDefined()
-    await expect(session.request('session/config/set', { requestId: 'confirm', sessionId: session.id, patch: { model: 'expensive' } })).rejects.toMatchObject({ code: 'MODEL_CONFIRMATION_REQUIRED' })
+    expect(await rejectionOf(session.request('session/config/set', { requestId: 'refused', sessionId: session.id, patch: { model: 'refused' } }))).toBeDefined()
+    expect(await rejectionOf(session.request('session/config/set', { requestId: 'confirm', sessionId: session.id, patch: { model: 'expensive' } }))).toMatchObject({ code: 'MODEL_CONFIRMATION_REQUIRED' })
     expect(session.snapshot.model).toBe('next-model')
     const binding = { ...session.binding, nativeRef: session.binding.nativeRef! }
     await session.request('session/close', { requestId: 'close', sessionId: session.id })
@@ -447,7 +447,7 @@ test('Hermes sends the provider for duplicate model names and restores the selec
     expect(session.snapshot).toMatchObject({ model, config: { model: original } })
     const changed = await session.request('session/config/set', { requestId: 'other-provider', sessionId: session.id, patch: { model: target } })
     expect(changed).toMatchObject({ model, config: { model: target } })
-    const binding = session.binding
+    const binding = { ...session.binding, nativeRef: session.binding.nativeRef! }
     await session.close()
     const resumed = await client.openSession({ requestId: 'resume-provider', mode: 'resume', binding, cwd: tmpdir() })
     expect(resumed.snapshot).toMatchObject({ model, config: { model: target } })
@@ -461,7 +461,7 @@ test('Hermes reasoning is configurable at creation, in-session, with model chang
     expect(session.snapshot.config.effort).toBe('high')
     const changed = await session.request('session/config/set', { requestId: 'effort', sessionId: session.id, patch: { effort: 'low' } })
     expect(changed.config.effort).toBe('low')
-    await expect(session.request('session/config/set', { requestId: 'invalid-effort', sessionId: session.id, patch: { effort: 'hgih' } })).rejects.toMatchObject({ code: 'INVALID_PARAMS' })
+    expect(await rejectionOf(session.request('session/config/set', { requestId: 'invalid-effort', sessionId: session.id, patch: { effort: 'hgih' } }))).toMatchObject({ code: 'INVALID_PARAMS' })
     const combined = await session.request('session/config/set', { requestId: 'combined', sessionId: session.id, patch: { model: 'next-model', effort: 'xhigh' } })
     expect(combined.model).toBe('next-model'); expect(combined.config.effort).toBe('xhigh')
     const binding = { ...session.binding, nativeRef: session.binding.nativeRef! }
@@ -478,7 +478,7 @@ test('Hermes without native reasoning selection does not advertise an effort con
     const session = await client.sessions.create({ cwd: tmpdir() })
     expect(session.capabilities.config?.options.some(option => option.id === 'effort')).toBe(false)
     expect(session.snapshot.config.effort).toBeUndefined()
-    await expect(client.sessions.create({ cwd: tmpdir(), config: { effort: 'high' } })).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    expect(await rejectionOf(client.sessions.create({ cwd: tmpdir(), config: { effort: 'high' } }))).toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
     expect((await fixture.state()).creates).toBe(1)
   })
 })

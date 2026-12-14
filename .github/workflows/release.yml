@@ -32,7 +32,7 @@ jobs:
       - run: bun run --filter @anureo/host generate:check
       - run: bun run typecheck
       - run: bun run typecheck:tooling
-      - run: bun run test
+      - run: bun run test:all
       - name: Pack and test release tarballs
         run: |
           version=$(node -p "require('./package.json').version")

@@ -119,7 +119,10 @@ export class ResultAccumulator {
     if (!entry || text === undefined) return;
     const item = entry.snapshot;
     if (item.type === 'agentMessage' && kind === 'text') this.append(entry, 'text', item.text, text);
-    else if (item.type === 'reasoning' && kind === 'reasoningSummary') this.append(entry, 'summary', item.summary, text);
+    else if (item.type === 'reasoning' && (kind === 'reasoningSummary' || kind === 'text')) {
+      const field = kind === 'reasoningSummary' ? 'summary' : 'text';
+      this.append(entry, field, item[field], text);
+    }
     else if (item.type === 'toolCall' && kind === 'output') this.append(entry, 'output', item.output, text);
   }
   /**
@@ -142,17 +145,16 @@ export class ResultAccumulator {
    * buffered surrogate tail across empty chunks so a later chunk can complete the pair.
    */
   private append(entry: RetainedItem, field: TextField, previous: unknown, chunk: string): void {
-    const pending = entry.bufferedText;
+    const pending = entry.bufferedText?.[field];
     if (!chunk.length && (pending || typeof previous === 'string')) return;
     const serializedByteDelta = serializedTextAppendByteDelta({ field, previous, chunk, bufferedText: pending });
     if (this.bytes + serializedByteDelta > this.maxBytes) throw new HarnessSdkError('RESULT_BUDGET_EXCEEDED');
-    const bufferedText: NonNullable<RetainedItem['bufferedText']> = pending ?? {
-      field,
+    const bufferedText = pending ?? {
       chunks: [typeof previous === 'string' ? previous : ''],
     };
     bufferedText.chunks.push(chunk);
     if (chunk.length) bufferedText.lastCodeUnit = chunk.charCodeAt(chunk.length - 1);
-    entry.bufferedText = bufferedText;
+    (entry.bufferedText ??= {})[field] = bufferedText;
     entry.serializedBytes += serializedByteDelta;
     this.bytes += serializedByteDelta;
   }
@@ -182,13 +184,12 @@ interface RetainedItem {
   snapshot: Item;
   /** JSON bytes of the item after applying buffered text, excluding any surrounding array. */
   serializedBytes: number;
-  /** One supported text field per item family; chunks avoid rebuilding the full string on every delta. */
-  bufferedText?: {
-    field: TextField;
+  /** Separate buffers let reasoning text and summary grow independently. */
+  bufferedText?: Partial<Record<TextField, {
     chunks: string[];
     /** Tail used to account for surrogate pairs spanning deltas; empty chunks must preserve it. */
     lastCodeUnit?: number;
-  };
+  }>>;
 }
 
 /**
@@ -199,7 +200,7 @@ function serializedTextAppendByteDelta({ field, previous, chunk, bufferedText }:
   field: TextField;
   previous: unknown;
   chunk: string;
-  bufferedText: RetainedItem['bufferedText'];
+  bufferedText: NonNullable<RetainedItem['bufferedText']>[TextField];
 }): number {
   const prefix = typeof previous === 'string' ? previous : '';
   const lastCodeUnit = bufferedText ? bufferedText.lastCodeUnit : prefix.charCodeAt(prefix.length - 1);
@@ -220,9 +221,8 @@ function serializedTextAppendByteDelta({ field, previous, chunk, bufferedText }:
  * result, since entries without buffers return their retained snapshot directly.
  */
 function materializeItem({ snapshot, bufferedText }: RetainedItem): Item {
-  return bufferedText
-    ? { ...snapshot, [bufferedText.field]: bufferedText.chunks.join('') } as Item
-    : snapshot;
+  if (!bufferedText) return snapshot;
+  return { ...snapshot, ...Object.fromEntries(Object.entries(bufferedText).map(([field, buffer]) => [field, buffer.chunks.join('')])) } as Item;
 }
 
 /**

@@ -33,7 +33,9 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit --pretty false",
-    "test": "bun test tests",
+    "test": "bun test --path-ignore-patterns '**/*.process.test.ts' tests",
+    "test:process": "bun test .process.test.ts",
+    "test:all": "bun test tests",
     "protocol:check": "bun scripts/protocol-check.ts",
     "smoke": "bun scripts/smoke.ts"
   },

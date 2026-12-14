@@ -7,7 +7,7 @@ import { spawnHarnessProcess, type HarnessProcess } from '@anureo/sdk/process'
 import { AHP_PROTOCOL_CONTRACT } from '@anureo/protocol'
 import { createClient } from '@anureo/sdk'
 import { attachGateway } from '../src/attach'
-import { startFake, until as waitUntil } from './helpers'
+import { startFake, until as waitUntil, rejectionOf } from './helpers'
 
 const until = (predicate: () => Promise<boolean>) => waitUntil(predicate, 'Resource state not observed')
 
@@ -45,7 +45,7 @@ test('attach preserves a timeout when child disposal rejects and still awaits st
       throw Object.assign(new Error('private diagnostics'), { code: 'PROCESS_DISPOSE_FAILED' })
     },
   }
-  await expect(attachGateway({ processFactory: async () => child, timeoutMs: 10 }, 'attach')).rejects.toMatchObject({
+  expect(await rejectionOf(attachGateway({ processFactory: async () => child, timeoutMs: 10 }, 'attach'))).toMatchObject({
     code: 'HARNESS_UNAVAILABLE', retryable: true, outcomeUnknown: false,
     details: { cleanupCode: 'PROCESS_DISPOSE_FAILED' },
   })

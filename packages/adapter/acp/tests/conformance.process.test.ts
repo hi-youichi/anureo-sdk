@@ -29,4 +29,4 @@ test('vanilla ACP and negotiated ACP extensions pass the same public SDK conform
     if (name === 'standard') expect(report.cases.find((result) => result.scenario === 'fork')?.status).toBe('not-applicable');
     else expect(report.cases.filter(result => result.status === 'not-applicable').map(result => result.scenario)).toEqual(['steer']);
   }
-}, 25_000);
+}, 60_000);

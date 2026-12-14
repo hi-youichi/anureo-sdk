@@ -56,7 +56,16 @@ async function setup({ scenario = 'normal', version = '0.164.0', timeoutMs = 100
   adapter.options.timeoutMs = timeoutMs
   /** Read the fake process log in wire order for assertions; filesystem/JSON errors reject and afterEach owns temporary directory removal. */
   const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method?: string; params?: Record<string, unknown>; id?: string|number; result?: unknown; error?: unknown })
-  return { adapter, runtime, session, calls, dir, ...collectSessionEvents(session) }
+  /** Read the log until every named method appears: the fake appends to it after replying, so a read right after a request can miss the last frames on a slow filesystem. */
+  const callsWith = async (...methods: string[]) => {
+    const deadline = Date.now() + 5000
+    for (;;) {
+      const all = await calls().catch(() => [])
+      if (methods.every(method => all.some(call => call.method === method)) || Date.now() > deadline) return all
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+  }
+  return { adapter, runtime, session, calls, callsWith, dir, ...collectSessionEvents(session) }
 }
 /** For setup, collect one SDK session's events and return predicate waiters plus collector completion. Each waiter owns its timer/listener; stream failures remain visible as unmet-condition timeouts, while afterEach owns session disposal. */
 function collectSessionEvents(session: Awaited<ReturnType<Client['openSession']>>) {
@@ -136,7 +145,7 @@ describe('Codex permission controls', () => {
     test(`${version} applies draft ${mode} to thread and subsequent turns`, async () => {
       const s = await setup({ version, config: { permissionMode: mode } })
       await s.session.submit(start)
-      const calls = await s.calls()
+      const calls = await s.callsWith('thread/start', 'turn/start')
       expect(codexCapabilities(version).config?.options.find(option => option.id === 'permissionMode')?.schema).toMatchObject({ enum: ['read-only', 'agent', 'agent-full-access'] })
       expect(calls.find(call => call.method === 'thread/start')?.params).toMatchObject({ approvalPolicy, sandbox, config: { sandbox_mode: sandbox, approval_policy: approvalPolicy } })
       expect(calls.find(call => call.method === 'thread/start')?.params?.config).not.toHaveProperty('permissionMode')
@@ -148,7 +157,7 @@ describe('Codex permission controls', () => {
       const state = await s.session.request('session/config/set', { requestId: 'permissions', sessionId: 'session', patch: { permissionMode: mode } })
       expect(state.config.permissionMode).toBe(mode)
       await s.session.submit(start)
-      const calls = await s.calls()
+      const calls = await s.callsWith('turn/start', ...(version === '0.164.0' ? ['thread/settings/update'] : []))
       if (version === '0.164.0') {
         const update = calls.find(call => call.method === 'thread/settings/update')?.params
         expect(update).toMatchObject({ approvalPolicy, sandboxPolicy: { type } })

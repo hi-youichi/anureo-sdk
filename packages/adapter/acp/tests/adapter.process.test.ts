@@ -149,7 +149,7 @@ for (const outcomeUnknown of [false, true]) test(`partial ACP config preserves c
     return original(method, params);
   }) as typeof f.adapter.call;
   try {
-    await expect(f.session.request('session/config/set', { sessionId: 's', requestId: 'partial', patch: { enabled: true, mode: 'plan' } })).rejects.toMatchObject({
+    expect(await rejectionOf(f.session.request('session/config/set', { sessionId: 's', requestId: 'partial', patch: { enabled: true, mode: 'plan' } }))).toMatchObject({
       code: 'CONFIG_PARTIAL', outcomeUnknown, details: { appliedKeys: ['enabled'], failedKey: 'mode', cause: { code: 'MODE_REJECTED' } },
     });
     expect(f.session.snapshot.config.enabled).toBe(true);
@@ -165,9 +165,9 @@ for (const outcomeUnknown of [false, true]) test(`partial ACP config preserves c
 test('configuration uses confirmed aliases and detects an option withdrawn mid-patch', async () => {
   const f = await fixture(['--scenario', 'canonical-config']);
   try {
-    await expect(f.session.request('session/config/set', {
+    expect(await rejectionOf(f.session.request('session/config/set', {
       requestId: 'canonical', sessionId: 's', patch: { model: 'second-model', enabled: true },
-    })).rejects.toMatchObject({
+    }))).toMatchObject({
       code: 'CONFIG_PARTIAL', outcomeUnknown: false,
       details: { appliedKeys: ['model'], failedKey: 'enabled', cause: { code: 'CAPABILITY_UNSUPPORTED' } },
     });
@@ -186,7 +186,7 @@ test('a definite first-field ACP config rejection leaves the session unchanged a
   }) as typeof f.adapter.call;
   try {
     const before = f.session.snapshot.config;
-    await expect(f.session.request('session/config/set', { sessionId: 's', requestId: 'rejected', patch: { mode: 'plan', enabled: true } })).rejects.toMatchObject({ code: 'MODE_REJECTED', outcomeUnknown: false });
+    expect(await rejectionOf(f.session.request('session/config/set', { sessionId: 's', requestId: 'rejected', patch: { mode: 'plan', enabled: true } }))).toMatchObject({ code: 'MODE_REJECTED', outcomeUnknown: false });
     expect(f.session.snapshot.config).toEqual(before);
     expect(f.session.snapshot.status).toBe('ready');
   } finally { await f.close(); }
@@ -233,7 +233,7 @@ test('explicit versioned extension exposes optional semantics and structured sub
 test('unknown native requests are rejected and source loss rejects submission with unknown outcome and emits no terminal turn event', async () => {
   const f = await fixture(); try {
     const ordinary = await f.finished(await f.start('unknown-request')); expect(ordinary.find((event) => event.type === 'turn/completed')?.payload).toMatchObject({ status: 'completed' });
-    const eventCountBeforeDisconnect=f.events.length;await expect(f.session.submit({input:'disconnect'})).rejects.toMatchObject({code:'ACP_CONNECTION_CLOSED',outcomeUnknown:true});
+    const eventCountBeforeDisconnect=f.events.length;expect(await rejectionOf(f.session.submit({input:'disconnect'}))).toMatchObject({code:'ACP_CONNECTION_CLOSED',outcomeUnknown:true});
     expect(f.events.slice(eventCountBeforeDisconnect).some(event=>event.type==='turn/completed')).toBe(false);
   } finally { await f.close(); }
 });
@@ -295,7 +295,7 @@ test('invalid extension versions remain disabled and method-not-found updates th
     const sibling = await f.runtime.sessions.create({ cwd: process.cwd(), config: { mode: 'plan' } });
     expect(f.session.capabilities.session?.history).toBe(true);
     expect(sibling.capabilities.session?.history).toBe(true);
-    await expect(f.session.request('history/read', { requestId: 'missing-history', sessionId: 's' })).rejects.toMatchObject({
+    expect(await rejectionOf(f.session.request('history/read', { requestId: 'missing-history', sessionId: 's' }))).toMatchObject({
       code: 'CAPABILITY_UNSUPPORTED', details: { nativeCode: -32601 },
     });
     const later = await f.runtime.sessions.create({ cwd: process.cwd() });
@@ -309,7 +309,7 @@ test('invalid extension versions remain disabled and method-not-found updates th
 test('a malformed mutation result leaves the native outcome unknown', async () => {
   const f = await fixture(['--extensions', '--scenario', 'malformed-goal']);
   try {
-    await expect(f.session.request('goal/set', { requestId: 'malformed', sessionId: 's', goal: { text: 'finish' } })).rejects.toMatchObject({
+    expect(await rejectionOf(f.session.request('goal/set', { requestId: 'malformed', sessionId: 's', goal: { text: 'finish' } }))).toMatchObject({
       code: 'PROTOCOL_ERROR', outcomeUnknown: true,
     });
     expect(f.session.snapshot.status).toBe('recoveryRequired');
@@ -379,7 +379,7 @@ test('duplicate attachments preserve the live owner and its native routing', asy
     const otherId = { ...reference.binding, sessionId: 'duplicate' };
     const otherNative = { ...reference.binding, nativeRef: { provider: 'acp', value: 'other-native' } };
     for (const binding of [reference.binding, otherId, otherNative]) {
-      await expect(f.runtime.sessions.resume({ ...reference, binding })).rejects.toMatchObject({ code: 'SESSION_ALREADY_OPEN' });
+      expect(await rejectionOf(f.runtime.sessions.resume({ ...reference, binding }))).toMatchObject({ code: 'SESSION_ALREADY_OPEN' });
     }
     expect((await (await f.session.submit({ input: 'still owned' })).result()).text).toBe('Hello still owned');
     await f.resume();
@@ -416,7 +416,7 @@ test('closing a session drops late peer traffic and preserves fork lookup', asyn
 test('failed initial configuration closes the acquired native session', async () => {
   const f = await fixture(['--scenario', 'observe-close']);
   try {
-    await expect(f.runtime.sessions.create({ cwd: process.cwd(), config: { missing: true } })).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' });
+    expect(await rejectionOf(f.runtime.sessions.create({ cwd: process.cwd(), config: { missing: true } }))).toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' });
     await f.until(() => f.events.some(event => event.type === 'notice' && event.payload.code === 'ACP_UNKNOWN_NOTIFICATION'
       && JSON.stringify(event.payload.raw).includes('native-2')));
     expect(f.adapter.sessions.size).toBe(1);
@@ -435,7 +435,7 @@ test('an open deadline retains correlation until its late native reply is draine
   }) as typeof adapter.call;
   try {
     adapter.options.requestTimeoutMs = 40;
-    await expect(client.sessions.create({ cwd: process.cwd() })).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT', outcomeUnknown: true });
+    expect(await rejectionOf(client.sessions.create({ cwd: process.cwd() }))).toMatchObject({ code: 'REQUEST_TIMEOUT', outcomeUnknown: true });
     adapter.options.requestTimeoutMs = 1_000;
     const next = await client.sessions.create({ cwd: process.cwd() });
     expect(next.binding.nativeRef?.value).toBe('native-2');
@@ -481,7 +481,7 @@ test('native authentication requirements remain diagnosable without propagating 
 test('outgoing JSONL frame limits fail explicitly rather than sending unbounded input', async () => {
   const f = await fixture([], { maxFrameBytes: 1024 });
   try {
-    await expect(f.session.submit({input:'x'.repeat(2048)})).rejects.toMatchObject({code:'BACKPRESSURE_EXCEEDED'});
+    expect(await rejectionOf(f.session.submit({input:'x'.repeat(2048)}))).toMatchObject({code:'BACKPRESSURE_EXCEEDED'});
     expect(f.events.some(event=>event.type==='turn/completed')).toBe(false);
   } finally { await f.close(); }
 });

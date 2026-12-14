@@ -74,7 +74,10 @@ export function relayMemberItems(sink: SessionEventSink, turnId: string, taskId:
           const text = payload.text
           if (item && text !== undefined) {
             if (item.type === 'agentMessage' && payload.kind === 'text') item.text += text
-            if (item.type === 'reasoning' && payload.kind === 'reasoningSummary') item.summary = (item.summary ?? '') + text
+            if (item.type === 'reasoning' && (payload.kind === 'reasoningSummary' || payload.kind === 'text')) {
+              const field = payload.kind === 'reasoningSummary' ? 'summary' : 'text'
+              item[field] = (item[field] ?? '') + text
+            }
             if (item.type === 'toolCall' && payload.kind === 'output') item.output = (typeof item.output === 'string' ? item.output : '') + text
           }
         }

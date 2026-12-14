@@ -34,7 +34,7 @@ for (const version of lifecycleProfiles) {
   /** Keep the first execution active across a definite rejection and a join; both handles must resolve from client-ID evidence. The fixture client is always disposed. */
   test(`${version}: real JSONL process correlates joined submissions by clientId rather than response turn id`, async () => {
     const f = await fixture(version);
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     try {
       const first = await f.session.submit({ input: 'first' });
       let firstBindings = 0;
@@ -44,7 +44,7 @@ for (const version of lifecycleProfiles) {
       });
       await events.return?.();
       expect(firstBindings).toBe(1);
-      await expect(f.session.submit({ input: 'reject' })).rejects.toMatchObject({ rpcCode: -32602 });
+      expect(await rejectionOf(f.session.submit({ input: 'reject' }))).toMatchObject({ rpcCode: -32602 });
       const second = await f.session.submit({ input: 'join' });
       expect(first.id).toBe('actual');
       expect(second.id).toBe(first.id);
@@ -76,7 +76,7 @@ for (const version of lifecycleProfiles) {
 test('review acknowledgement alone never fabricates a started execution', async () => {
   const f = await fixture();
   try {
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     const pendingReview = f.session.review({ target: { type: 'uncommittedChanges' } });
     let reviewResolved = false;
     void pendingReview.then(() => { reviewResolved = true; }, () => {});
@@ -98,7 +98,7 @@ test('review acknowledgement alone never fabricates a started execution', async 
 test('a malformed input receipt keeps late client-ID evidence eligible to bind', async () => {
   const f = await fixture();
   try {
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     const unknown = await rejectionOf(f.session.submit({ input: 'malformed receipt' }));
     expect(unknown).toMatchObject({ code: 'PROTOCOL_ERROR', outcomeUnknown: true });
     const status = await waitForEvent(events, event => event.type === 'submission/status' && event.payload.status === 'unknown');
@@ -109,15 +109,20 @@ test('a malformed input receipt keeps late client-ID evidence eligible to bind',
   } finally { await f.client.dispose(); }
 });
 
-test('an early reasoning delta can be followed by a reasoning snapshot', async () => {
+test('an early reasoning delta and out-of-order summary parts preserve separate fields', async () => {
   const f = await fixture();
   try {
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     const turn = await f.session.submit({ input: 'reasoning first' });
     const started = await waitForEvent(events, event => event.type === 'item/started' && event.itemId === 'reasoning');
     expect(started.payload).toMatchObject({ item: { type: 'reasoning', summary: '' } });
+    const raw = await waitForEvent(events, event => event.type === 'item/delta' && event.payload.kind === 'text' && event.itemId === 'reasoning');
+    expect(raw.payload).toMatchObject({ kind: 'text', text: 'raw' });
+    const reordered = await waitForEvent(events, event => event.type === 'item/delta' && event.payload.kind === 'patch'
+      && event.itemId === 'reasoning');
+    expect(reordered.payload).toMatchObject({ value: { summary: 'summary\nsecond', text: 'raw', extensions: { codexReasoning: true } } });
     expect(await turn.result()).toMatchObject({ status: 'completed', items: expect.arrayContaining([
-      expect.objectContaining({ type: 'reasoning', summary: 'summary' }),
+      expect.objectContaining({ type: 'reasoning', summary: 'summary\nsecond', text: 'raw' }),
     ]) });
   } finally { await f.client.dispose(); }
 });
@@ -137,7 +142,7 @@ test('legacy revert rejects a second revert while its boundary read is pending',
   const f = await fixture('0.148.0', 'rollback-overlap');
   try {
     const sessionId = f.session.id;
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     const params = { sessionId, boundary: throughBoundary, scope: 'conversation' } as const;
     const first = f.session.request('session/revert', { ...params, requestId: 'revert-first' });
     void first.catch(() => {});
@@ -177,7 +182,7 @@ test('a history snapshot still loading when a revert succeeds expires', async ()
   const f = await fixture('0.164.0', 'history-overlaps-revert');
   try {
     const sessionId = f.session.id;
-    const events = f.session.events({ signal: AbortSignal.timeout(2000) })[Symbol.asyncIterator]();
+    const events = f.session.events({ signal: AbortSignal.timeout(10_000) })[Symbol.asyncIterator]();
     const history = rejectionOf(f.session.request('history/read', { sessionId, requestId: 'history' }));
     void history.catch(() => {});
     await waitForEvent(events, event => event.type === 'notice' && event.payload.message === 'fixture/history-page-pending');

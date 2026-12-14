@@ -6,6 +6,7 @@ import { HarnessSdkError, sdkError, capItem, pageEndWithinBudget, DEFAULT_HISTOR
 import { CodexJsonlClient, CodexRpcError, type NativeRequest } from './jsonl'
 import { json, safe, record, string, type NativeRecord } from './native-values'
 import { mapItems } from './mapping'
+import { ReasoningStream } from './reasoning-stream'
 import { mapUsage } from './usage'
 import { mapTurnError } from './turn-error'
 import { nativeInput } from './input'
@@ -313,6 +314,7 @@ export class CodexBackendSession implements BackendSession {
     this.closing = true
     this.history.clear()
     this.executionOutput.clear()
+    this.reasoningStreams.clear()
     this.onDispose?.(this)
     await this.client.dispose()
   }
@@ -344,6 +346,7 @@ export class CodexBackendSession implements BackendSession {
   private accountStatus?: 'ready' | 'unknown'
   private executionOutput = new Map<string, string>()
   private itemStartedAt = new Map<string, string>()
+  private reasoningStreams = new Map<string, ReasoningStream>()
   private history = new Map<string, HistoryItem[]>()
   private historyGeneration = 0
   private reverting = false
@@ -758,7 +761,7 @@ export class CodexBackendSession implements BackendSession {
         const native = record(entry)
         const nativeTurnId = string(native.turnId)
         if (!nativeTurnId) throw new HarnessSdkError('PROTOCOL_ERROR')
-        for (const item of this.historyEntryItems({ nativeItem: native.item, nativeTurnId, timing: { startedAtMs: native.startedAtMs } })) items.push(item)
+        for (const item of this.historyEntryItems({ nativeItem: native.item, nativeTurnId, timing: { startedAtMs: native.startedAtMs, completedAtMs: native.completedAtMs } })) items.push(item)
       }
       if (items.length > (this.options.maxHistoryItems ?? 10000)) throw new HarnessSdkError('HISTORY_LIMIT_EXCEEDED')
       cursor = string(page.nextCursor)
@@ -789,7 +792,7 @@ export class CodexBackendSession implements BackendSession {
   private historyEntryItems({ nativeItem, nativeTurnId, timing = {} }: {
     nativeItem: unknown
     nativeTurnId: string
-    timing?: { startedAtMs?: unknown }
+    timing?: { startedAtMs?: unknown; completedAtMs?: unknown }
   }): HistoryItem[] {
     return mapItems(nativeItem, true, true, timing).map(item => ({
       turnId: this.canonicalTurnIdByNativeId.get(nativeTurnId) ?? nativeTurnId,
@@ -877,7 +880,12 @@ export class CodexBackendSession implements BackendSession {
    */
   private async projectItem({ params, turnId, phase }: { params: NativeRecord; turnId: string; phase: ItemPhase }): Promise<void> {
     const completed = phase === 'completed'
-    for (const sourceItem of mapItems(params.item, completed, false, { startedAtMs: completed ? undefined : params.startedAtMs })) {
+    const raw = record(params.item)
+    const knownStart = this.itemStartedAt.get(`${turnId}\0${string(raw.id)}`)
+    for (const sourceItem of mapItems(raw, completed, false, {
+      startedAtMs: knownStart === undefined ? params.startedAtMs : Date.parse(knownStart),
+      completedAtMs: completed ? params.completedAtMs : undefined,
+    })) {
       const key = `${turnId}\0${sourceItem.id}`
       const previousPhase = this.itemPhases.get(key)
       if (previousPhase === 'completed') continue
@@ -886,9 +894,15 @@ export class CodexBackendSession implements BackendSession {
       if (startedAt !== undefined) this.itemStartedAt.set(key, startedAt)
       const timedItem = startedAt !== undefined ? { ...sourceItem, startedAt } : sourceItem
       const output = this.executionOutput.get(key)
-      const item = timedItem.type === 'toolCall' && timedItem.output == null && output !== undefined
+      let item = timedItem.type === 'toolCall' && timedItem.output == null && output !== undefined
         ? { ...timedItem, output }
         : timedItem
+      if (item.type === 'reasoning') {
+        const stream = this.reasoningStreams.get(key) ?? new ReasoningStream(item)
+        item = stream.snapshot(item, raw, completed)
+        if (completed) this.reasoningStreams.delete(key)
+        else this.reasoningStreams.set(key, stream)
+      }
       if (completed) this.executionOutput.delete(key)
       if (!completed && previousPhase === 'started') {
         await this.sink.emit({ type: 'item/delta', payload: { itemId: item.id, kind: 'patch', value: json(item) } }, { turnId, itemId: item.id })
@@ -902,7 +916,7 @@ export class CodexBackendSession implements BackendSession {
    * Require item/turn scope and ignore deltas for completed items. For live items, synthesize a
    * start if needed before publishing. Output fragments are bounded diagnostics.
    */
-  private async projectDelta({ params, turnId, delta: { kind, start } }: {
+  private async projectDelta({ params, turnId, delta: { kind, start, reasoning } }: {
     params: NativeRecord
     turnId: string | undefined
     delta: NativeDelta
@@ -914,9 +928,20 @@ export class CodexBackendSession implements BackendSession {
     if (phase === 'completed') return
     if (phase === undefined) {
       this.itemPhases.set(key, 'started')
-      await this.sink.emit({ type: 'item/started', payload: { item: start(itemId) } }, { turnId, itemId })
+      const item = start(itemId)
+      if (item.type === 'reasoning') this.reasoningStreams.set(key, new ReasoningStream(item))
+      await this.sink.emit({ type: 'item/started', payload: { item } }, { turnId, itemId })
     }
-    const deltaText = string(params.delta) ?? ''
+    let deltaText = string(params.delta) ?? ''
+    const stream = reasoning ? this.reasoningStreams.get(key) : undefined
+    if (stream && reasoning) {
+      const projected = stream.append(reasoning, params[reasoning === 'summary' ? 'summaryIndex' : 'contentIndex'], deltaText)
+      if ('item' in projected) {
+        await this.sink.emit({ type: 'item/delta', payload: { itemId, kind: 'patch', value: json(projected.item) } }, { turnId, itemId })
+        return
+      }
+      deltaText = projected.text
+    }
     if (kind === 'output') {
       // Bound retained diagnostics independently; they never become patch material.
       const text = (this.executionOutput.get(key) ?? '') + deltaText
@@ -952,7 +977,7 @@ export class CodexBackendSession implements BackendSession {
   private retireTurn(turnId: string): void {
     this.nativeUsage.delete(turnId)
     const itemKeyPrefix = `${turnId}\0`
-    for (const cache of [this.executionOutput, this.itemStartedAt]) {
+    for (const cache of [this.executionOutput, this.itemStartedAt, this.reasoningStreams]) {
       for (const key of cache.keys()) {
         if (key.startsWith(itemKeyPrefix)) cache.delete(key)
       }
@@ -1017,22 +1042,20 @@ type ItemPhase = 'started' | 'completed'
 type NativeDelta = {
   kind: 'text' | 'reasoningSummary' | 'output'
   start: (id: string) => Item
+  reasoning?: 'summary' | 'text'
 }
 
 const messageDelta: NativeDelta = {
   kind: 'text',
   start: id => ({ id, type: 'agentMessage', phase: 'commentary', text: '', status: 'running' }),
 }
-const reasoningDelta: NativeDelta = {
-  kind: 'reasoningSummary',
-  start: id => ({ id, type: 'reasoning', summary: '', status: 'running' }),
-}
+const startReasoning = (id: string): Item => ({ id, type: 'reasoning', status: 'running', summary: '', text: '', extensions: { codexReasoning: true } })
 /** Pair each native delta with the item to publish when the delta arrives first. */
 const DELTA_BY_METHOD = new Map<string, NativeDelta>([
   ['item/agentMessage/delta', messageDelta],
   ['item/plan/delta', messageDelta],
-  ['item/reasoning/summaryTextDelta', reasoningDelta],
-  ['item/reasoning/textDelta', reasoningDelta],
+  ['item/reasoning/summaryTextDelta', { kind: 'reasoningSummary', start: startReasoning, reasoning: 'summary' }],
+  ['item/reasoning/textDelta', { kind: 'text', start: startReasoning, reasoning: 'text' }],
   ['item/commandExecution/outputDelta', {
     kind: 'output',
     start: id => ({ id, type: 'toolCall', kind: 'command', title: 'Command', status: 'running' }),

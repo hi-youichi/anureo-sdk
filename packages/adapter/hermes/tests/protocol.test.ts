@@ -3,7 +3,7 @@ import { createClient } from '@anureo/sdk'
 import { createHermesAdapter } from '../src'
 import { attachGateway, validateGrant, type AttachMode } from '../src/attach'
 import { HermesRpcError, receipt } from '../src/native'
-import { startFake } from './helpers'
+import { startFake, rejectionOf } from './helpers'
 
 const grant = () => ({ state: 'ready', protocol: 'hermes-gateway-v1', url: 'ws://127.0.0.1:12345/api/ws',
   protocols: ['hermes-gateway-v1', 'hermes-gateway-ticket.fake'], ticket: 'fake', client_code_sha: 'same',
@@ -69,7 +69,7 @@ test.each([
     identity: { adapterId: 'hermes', runtimeConfigId: 'submit-error' } })
   try {
     const session = await client.sessions.create({ cwd: process.cwd() })
-    await expect(session.submit({ input: 'hello' })).rejects.toMatchObject({ code, retryable: false, outcomeUnknown: true })
+    expect(await rejectionOf(session.submit({ input: 'hello' }))).toMatchObject({ code, retryable: false, outcomeUnknown: true })
     expect((await fake.state()).inputs).toHaveLength(1)
   } finally { await client.dispose(); await fake.dispose() }
 })
@@ -110,7 +110,7 @@ test('a gateway without toolset selection is rejected before session creation', 
   const fake = await startFake('no-toolsets')
   const client = await createClient({ adapter: fake.adapter({ toolsets: [] }), identity: { adapterId: 'hermes', runtimeConfigId: 'toolsets' } })
   try {
-    await expect(client.sessions.create({ cwd: process.cwd() })).rejects.toMatchObject({ code: 'HERMES_GATEWAY_UNSUPPORTED', outcomeUnknown: false })
+    expect(await rejectionOf(client.sessions.create({ cwd: process.cwd() }))).toMatchObject({ code: 'HERMES_GATEWAY_UNSUPPORTED', outcomeUnknown: false })
     const state = await fake.state()
     expect(state.methods).not.toContain('session.create')
     expect(state.inputs).toHaveLength(0)
