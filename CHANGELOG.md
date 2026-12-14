@@ -8,6 +8,11 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-12-14
+
+- Preserve Codex reasoning text, summaries, activity metadata, and timestamps in session events and aggregated results.
+- Harden Windows process shutdown and preserve junction targets when cleaning up worktrees.
+
 ## [0.3.26] - 2026-12-12
 
 - Add `const NAME = <literal>` declarations to the Workflow DSL, usable as step binding values.
