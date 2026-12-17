@@ -30,6 +30,8 @@ export interface EventScope {
   turnId?: string;
   /** Optional item identity; must agree with an item payload's own ID. */
   itemId?: string;
+  /** Publish output or completion for a known command after its turn ended, to the session stream only. */
+  afterTurn?: true;
 }
 /**
  * Publish events and settle interactions through the sink received by HarnessAdapter.openSession.

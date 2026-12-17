@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "name": "sales",
+  "entry": "index.html",
+  "server": { "runtime": "quickjs", "entry": "server.ts" },
+  "methods": ["sales.total"],
+  "inputs": { "sales": { "kind": "json", "path": "data/public/sales.json" } }
+}

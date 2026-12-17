@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="anureo-app" content="1">
+  <title>Regional sales</title>
+  <style>
+    body { font: 16px/1.5 system-ui; color: #193936; padding: clamp(16px,5vw,48px); margin: 0 }
+    h1 { font-size: 20px; margin: 0 0 1rem }
+    output { display: block; font-size: clamp(20px,5vw,40px); margin: 1rem 0; font-variant-numeric: tabular-nums }
+    button,select { font: inherit; padding: 9px 14px; border: 1px solid #ccd7d2; border-radius: 8px; background: white }
+    button { background: #12665a; color: white }
+    :disabled { opacity: .55 }
+  </style>
+</head>
+<body>
+  <h1>Regional sales · JPY</h1>
+  <label>Region <select disabled><option>Tokyo</option><option>Osaka</option></select></label>
+  <button disabled>Refresh</button>
+  <output aria-live="polite">Run the app to load public sales data.</output>
+  <script type="module">
+    const select = document.querySelector('select')
+    const button = document.querySelector('button')
+    const output = document.querySelector('output')
+    async function refresh() {
+      select.disabled = button.disabled = true
+      try {
+        const { total } = await visualize.call('sales.total', { region: select.value })
+        output.textContent = '¥' + total.toLocaleString('en')
+      } catch {
+        output.textContent = 'Check the data or restart the app.'
+      } finally {
+        select.disabled = button.disabled = false
+      }
+    }
+    if (window.visualize) {
+      button.onclick = select.onchange = refresh
+      await visualize.ready()
+      await refresh()
+    }
+  </script>
+</body>
+</html>

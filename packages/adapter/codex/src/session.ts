@@ -340,7 +340,7 @@ export class CodexBackendSession implements BackendSession {
   private canonicalTurnIdByNativeId = new Map<string, string>()
   private nativeTurnIdByCanonicalId = new Map<string, string>()
   private started = new Set<string>()
-  private readonly itemPhases = new Map<string, ItemPhase>()
+  private readonly itemPhases = new Map<string, ItemPhase | 'commandStarted'>()
   private readonly retiredTurns: string[] = []
   // Account readiness observed before a turn; cleared when native reports an authentication failure.
   private accountStatus?: 'ready' | 'unknown'
@@ -889,6 +889,9 @@ export class CodexBackendSession implements BackendSession {
       const key = `${turnId}\0${sourceItem.id}`
       const previousPhase = this.itemPhases.get(key)
       if (previousPhase === 'completed') continue
+      const command = sourceItem.type === 'toolCall' && sourceItem.kind === 'command'
+      const afterTurn = command && this.isCompletedTurn(turnId)
+      if (afterTurn && (!completed || previousPhase !== 'commandStarted')) continue
       // Completed snapshots omit the start time; repeated starts must not reset it.
       const startedAt = this.itemStartedAt.get(key) ?? sourceItem.startedAt
       if (startedAt !== undefined) this.itemStartedAt.set(key, startedAt)
@@ -904,19 +907,22 @@ export class CodexBackendSession implements BackendSession {
         else this.reasoningStreams.set(key, stream)
       }
       if (completed) this.executionOutput.delete(key)
-      if (!completed && previousPhase === 'started') {
+      if (afterTurn) this.itemStartedAt.delete(key)
+      if (!completed && previousPhase !== undefined) {
         await this.sink.emit({ type: 'item/delta', payload: { itemId: item.id, kind: 'patch', value: json(item) } }, { turnId, itemId: item.id })
         continue
       }
-      this.itemPhases.set(key, phase)
-      await this.sink.emit({ type: completed ? 'item/completed' : 'item/started', payload: { item } }, { turnId, itemId: item.id })
+      this.itemPhases.set(key, !completed && command ? 'commandStarted' : phase)
+      await this.sink.emit({ type: completed ? 'item/completed' : 'item/started', payload: { item } }, {
+        turnId, itemId: item.id, ...(afterTurn ? { afterTurn: true } : {}),
+      })
     }
   }
   /**
    * Require item/turn scope and ignore deltas for completed items. For live items, synthesize a
-   * start if needed before publishing. Output fragments are bounded diagnostics.
+   * start if needed before publishing. After the turn ends, stream only known, unfinished commands.
    */
-  private async projectDelta({ params, turnId, delta: { kind, start, reasoning } }: {
+  private async projectDelta({ params, turnId, delta: { kind, start, reasoning, commandOutput } }: {
     params: NativeRecord
     turnId: string | undefined
     delta: NativeDelta
@@ -926,8 +932,10 @@ export class CodexBackendSession implements BackendSession {
     const key = `${turnId}\0${itemId}`
     const phase = this.itemPhases.get(key)
     if (phase === 'completed') return
+    const afterTurn = commandOutput && this.isCompletedTurn(turnId)
+    if (afterTurn && phase !== 'commandStarted') return
     if (phase === undefined) {
-      this.itemPhases.set(key, 'started')
+      this.itemPhases.set(key, commandOutput ? 'commandStarted' : 'started')
       const item = start(itemId)
       if (item.type === 'reasoning') this.reasoningStreams.set(key, new ReasoningStream(item))
       await this.sink.emit({ type: 'item/started', payload: { item } }, { turnId, itemId })
@@ -947,7 +955,12 @@ export class CodexBackendSession implements BackendSession {
       const text = (this.executionOutput.get(key) ?? '') + deltaText
       this.executionOutput.set(key, text.length > 64 * 1024 ? text.slice(0, 64 * 1024) + '\n[Execution output truncated]\n' : text)
     }
-    await this.sink.emit({ type: 'item/delta', payload: { itemId, kind, text: deltaText } }, { turnId, itemId })
+    await this.sink.emit({ type: 'item/delta', payload: { itemId, kind, text: deltaText } }, {
+      turnId, itemId, ...(afterTurn ? { afterTurn: true } : {}),
+    })
+  }
+  private isCompletedTurn(turnId: string): boolean {
+    return this.started.has(turnId) && !this.state.activeTurnIds.includes(turnId)
   }
   /**
    * notification awaits start/binding and plan completion before publishing the terminal result.
@@ -958,6 +971,7 @@ export class CodexBackendSession implements BackendSession {
     const native = string(turn.id)
     if (!native) throw new HarnessSdkError('PROTOCOL_ERROR')
     const canonical = await this.ensureStarted(native)
+    if (this.isCompletedTurn(canonical)) return
     const state = turn.status === 'interrupted' ? 'interrupted' : turn.status === 'failed' ? 'failed' : 'completed'
     const nativeError = turn.error ? mapTurnError(turn.error) : state === 'failed' ? mapTurnError({}) : undefined
     // A sign-out or expired credential surfaces as a failed turn; check the account again next time.
@@ -973,24 +987,28 @@ export class CodexBackendSession implements BackendSession {
     this.retireTurn(canonical)
   }
 
-  /** After completeTurn publishes a result, free transient buffers and recompute active state. Keep start and identity evidence for later receipts and boundaries. */
+  /** Free transient buffers at turn end, except the timing and output needed by unfinished commands. */
   private retireTurn(turnId: string): void {
     this.nativeUsage.delete(turnId)
     const itemKeyPrefix = `${turnId}\0`
     for (const cache of [this.executionOutput, this.itemStartedAt, this.reasoningStreams]) {
       for (const key of cache.keys()) {
-        if (key.startsWith(itemKeyPrefix)) cache.delete(key)
+        if (key.startsWith(itemKeyPrefix) && this.itemPhases.get(key) !== 'commandStarted') cache.delete(key)
       }
     }
     this.state.activeTurnIds = this.state.activeTurnIds.filter(id => id !== turnId)
     this.state.status = this.state.activeTurnIds.length ? 'running' : 'ready'
-    // Item phases dedupe late duplicate notifications, so keep them for recent turns only; identity
-    // maps and start evidence stay because later receipts and boundaries need them.
+    // Keep command buffers and item deduplication bounded to recent turns. Retain turn identities for receipts and boundaries.
     this.retiredTurns.push(turnId)
     while (this.retiredTurns.length > RETIRED_TURN_PHASE_RETENTION) {
       const oldest = this.retiredTurns.shift()!
       const oldestPrefix = `${oldest}\0`
-      for (const key of this.itemPhases.keys()) if (key.startsWith(oldestPrefix)) this.itemPhases.delete(key)
+      for (const key of this.itemPhases.keys()) {
+        if (!key.startsWith(oldestPrefix)) continue
+        this.itemPhases.delete(key)
+        this.executionOutput.delete(key)
+        this.itemStartedAt.delete(key)
+      }
     }
   }
 }
@@ -1043,6 +1061,7 @@ type NativeDelta = {
   kind: 'text' | 'reasoningSummary' | 'output'
   start: (id: string) => Item
   reasoning?: 'summary' | 'text'
+  commandOutput?: true
 }
 
 const messageDelta: NativeDelta = {
@@ -1058,6 +1077,7 @@ const DELTA_BY_METHOD = new Map<string, NativeDelta>([
   ['item/reasoning/textDelta', { kind: 'text', start: startReasoning, reasoning: 'text' }],
   ['item/commandExecution/outputDelta', {
     kind: 'output',
+    commandOutput: true,
     start: id => ({ id, type: 'toolCall', kind: 'command', title: 'Command', status: 'running' }),
   }],
   ['item/fileChange/outputDelta', {

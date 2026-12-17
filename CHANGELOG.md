@@ -8,6 +8,11 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-17
+
+- Added @anureo/app for read-only embedded applications, including a QuickJS runner, a Bun host and a sales example.
+- Fixed Codex background commands losing output and completion events after their turn ended. Late events reach the session stream without changing the completed turn result.
+
 ## [0.3.27] - 2026-12-14
 
 - Preserve Codex reasoning text, summaries, activity metadata, and timestamps in session events and aggregated results.

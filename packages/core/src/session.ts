@@ -393,16 +393,31 @@ export class Session implements SessionEventSink {
    */
   private publish(rawPayload: AhpEventPayload, scope: EventScope): void {
     if (this.closed) return;
-    const turnId = this.validateEvent(rawPayload, scope);
-    const admitted = this.admitEvent(rawPayload, turnId);
+    const { afterTurn, ...eventScope } = scope;
+    const turnId = this.validateEvent(rawPayload, eventScope);
+    const admitted = afterTurn ? this.admitAfterTurnCommandEvent(rawPayload, turnId) : this.admitEvent(rawPayload, turnId);
     if (!admitted) return;
     // Privacy projection preserves protocol identities while redacting content.
     const publicPayload = this.secrets.event(admitted.payload, turnId);
-    const event = { ...scope, ...(turnId ? { turnId } : {}), sessionId: this.id, streamId: this.streamId, seq: ++this.seq, timestamp: (this.options.runtime?.now ?? (() => new Date().toISOString()))(), ...publicPayload };
+    const event = { ...eventScope, ...(turnId ? { turnId } : {}), sessionId: this.id, streamId: this.streamId, seq: ++this.seq, timestamp: (this.options.runtime?.now ?? (() => new Date().toISOString()))(), ...publicPayload };
     assertEvent(event);
     if (admitted.execution) this.retainEvent(admitted.execution, event);
     this.updateStatus();
     this.hub.publish(event);
+  }
+  /** The adapter tracks the original command even after the SDK reclaims its turn result. */
+  private admitAfterTurnCommandEvent(payload: AhpEventPayload, turnId: string | undefined): { payload: AhpEventPayload; execution?: never } | undefined {
+    const item = payload.type === 'item/completed' ? payload.payload.item : undefined;
+    const itemId = payload.type === 'item/delta' && payload.payload.kind === 'output'
+      ? payload.payload.itemId
+      : item?.type === 'toolCall' && item.kind === 'command' ? item.id : undefined;
+    if (!turnId || !itemId) throw new HarnessSdkError('PROTOCOL_ERROR', 'Invalid post-turn command event');
+    const execution = this.executions.get(turnId);
+    if (execution) {
+      if (!execution.terminal || execution.items.get(itemId) !== 'started') return;
+      if (item) execution.items.set(itemId, 'completed');
+    }
+    return { payload };
   }
   /**
    * publish calls before any lifecycle mutation. Validate envelope/payload identity and extension

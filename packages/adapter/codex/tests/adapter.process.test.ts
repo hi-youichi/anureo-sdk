@@ -26,11 +26,12 @@ type SetupOptions = {
   timeoutMs?: number
   config?: JsonObject
   model?: string
+  maxExecutions?: number
   adapterOptions?: Partial<CodexAdapterOptions>
 }
 
 /** Create a temporary cwd, fake native process and SDK session, registering resources for afterEach cleanup. Return event/log waiters; reject startup failures without using a real account. */
-async function setup({ scenario = 'normal', version = '0.164.0', timeoutMs = 1000, config, model, adapterOptions }: SetupOptions = {}) {
+async function setup({ scenario = 'normal', version = '0.164.0', timeoutMs = 1000, config, model, maxExecutions, adapterOptions }: SetupOptions = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'codex adapter '))
   dirs.push(dir)
   const log = path.join(dir, 'calls.jsonl')
@@ -47,6 +48,7 @@ async function setup({ scenario = 'normal', version = '0.164.0', timeoutMs = 100
   })
   const runtime = await createClient({
     adapter, identity, interactions: { approval: undefined, userInput: undefined, elicitation: undefined, dynamicTool: undefined },
+    ...(maxExecutions === undefined ? {} : { limits: { maxExecutions } }),
   })
   resources.push(runtime)
   const session = await runtime.openSession({
@@ -650,6 +652,28 @@ test('a completed file change survives late notifications and the same turn retu
     'item/started', 'item/delta', 'item/delta', 'item/completed',
   ])
   expect((await s.calls()).filter(call => call.method === 'turn/start')).toHaveLength(1)
+})
+
+test.each([1, 2])('late background output survives a new turn with %i retained executions', async maxExecutions => {
+  const s = await setup({ scenario: 'background-command-after-turn', maxExecutions })
+  const first = await s.session.submit(start)
+  const firstResult = await first.result()
+  expect(firstResult.items.find(item => item.id === 'background')).toMatchObject({ output: 'initial\n' })
+
+  const next = await s.session.submit(start)
+  expect((await next.result()).status).toBe('completed')
+  await s.waitFor(() => s.events.some(event => event.type === 'turn/completed' && event.turnId === next.id))
+
+  const afterNextStart = s.events.findIndex(event => event.type === 'turn/started' && event.turnId === next.id)
+  const late = s.events.slice(afterNextStart + 1).filter(event => event.turnId === first.id)
+  expect(late).toMatchObject([
+    { type: 'item/delta', payload: { itemId: 'background', kind: 'output', text: 'late\n' } },
+    { type: 'item/completed', payload: { item: {
+      id: 'background', status: 'completed', output: 'initial\nlate\n', extensions: { toolExecution: { exitCode: 0 } },
+    } } },
+  ])
+  expect(late.every(event => !Object.hasOwn(event, 'afterTurn'))).toBe(true)
+  expect((await first.result()).items.find(item => item.id === 'background')).toMatchObject({ output: 'initial\n' })
 })
 
 /** Register speed selection at the adapter boundary because a public boolean must become a native service tier rather than leak into native config. */

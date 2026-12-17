@@ -180,6 +180,22 @@ function emitTurnScenario(msg) {
       emitFinalAnswerAndCompleteCurrentTurn()
       return
     }
+    case 'background-command-after-turn': {
+      const turnId = 'native-turn-1'
+      const item = { id: 'background', type: 'commandExecution', command: 'echo example', status: 'inProgress' }
+      if (counter === 1) {
+        notify('item/started', { turnId, item })
+        notify('item/commandExecution/outputDelta', { turnId, itemId: item.id, delta: 'initial\n' })
+      } else {
+        notify('item/commandExecution/outputDelta', { turnId, itemId: 'untracked', delta: 'orphan\n' })
+        notify('item/started', { turnId, item })
+        notify('item/commandExecution/outputDelta', { turnId, itemId: item.id, delta: 'late\n' })
+        notify('item/completed', { turnId, item: { ...item, status: 'completed', exitCode: 0 } })
+        notify('item/commandExecution/outputDelta', { turnId, itemId: item.id, delta: 'duplicate\n' })
+      }
+      emitFinalAnswerAndCompleteCurrentTurn()
+      return
+    }
     // Codex sends rate-limit updates after every model response, and account/updated on sign-in changes.
     case 'rate-limits':
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } })

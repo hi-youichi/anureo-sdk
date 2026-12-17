@@ -1,0 +1,32 @@
+{
+  "name": "@anureo/app",
+  "version": "0.3.28",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Read-only embedded applications with a QuickJS guest and a Bun stdio host",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hi-youichi/anureo-sdk.git",
+    "directory": "packages/app"
+  },
+  "publishConfig": { "access": "public" },
+  "engines": { "bun": ">=1.4.2" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": { "types": "./src/host.ts", "default": "./dist/host.js" },
+    "./client": "./src/client.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "files": ["src", "dist/host.js", "dist/runner.js", "dist/example", "dist/LICENSE", "README.md"],
+  "scripts": {
+    "build": "bun build src/host.ts src/runner.ts --target bun --packages external --outdir dist && bun package-assets.ts",
+    "prepack": "bun run build",
+    "typecheck": "tsc --noEmit --pretty false",
+    "test": "bun test tests"
+  },
+  "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0",
+    "sucrase": "3.35.1"
+  }
+}

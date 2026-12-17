@@ -374,6 +374,7 @@ export class OutputSession implements BackendSession {
   private async accept({ event, scope }: Envelope): Promise<void> {
     if (this.disposed) throw new HarnessSdkError('STREAM_CLOSED')
     this.validateEnvelope(event, scope)
+    if (scope.afterTurn) { await this.sink.emit(this.redact(event), scope); return }
     if (await this.routeEarlyEvent(event, scope)) return
     const turnId = this.eventTurnId(event, scope)
     if (this.isLateTerminal(event, turnId)) { await this.sink.emit(this.redact(event), scope); return }
@@ -392,7 +393,8 @@ export class OutputSession implements BackendSession {
    * association state changes, including for envelopes that would otherwise be held.
    */
   private validateEnvelope(event: AhpEventPayload, scope: EventScope): void {
-    assertEvent({ ...scope, sessionId: this.binding.sessionId, streamId: 'output-validation', seq: 1, timestamp: new Date().toISOString(), ...event })
+    const { afterTurn: _, ...eventScope } = scope
+    assertEvent({ ...eventScope, sessionId: this.binding.sessionId, streamId: 'output-validation', seq: 1, timestamp: new Date().toISOString(), ...event })
   }
   /**
    * accept awaits this before execution projection. Publish binding before replaying held events,
