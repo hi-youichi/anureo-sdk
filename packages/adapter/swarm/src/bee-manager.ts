@@ -116,6 +116,7 @@ export class BeeManager {
       if (Buffer.byteLength(message) > 16 * 1024 || !['currentTurn', 'nextAssignment'].includes(args.delivery as string)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS')
       return this.operations.run(name, args.operationKey, args, () => this.send(taskId, message, args.delivery as Message['delivery'])).then(receipt => ({ ...receipt, message: undefined, reservedBy: undefined }))
     }
+    if (name === 'bee_catalog') return this.profiles.catalog(args.categoryPath as readonly string[])
     if (name === 'bee_profiles') {
       if (!this.promotion) throw new HarnessSdkError('SWARM_BEE_PROMOTION_DISABLED')
       const { records, nextCursor } = await this.promotion.list(args.cursor === undefined ? undefined : text('cursor'))

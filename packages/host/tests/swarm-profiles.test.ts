@@ -19,7 +19,7 @@ test('loads project profiles with workspace-relative origin and no absolute path
     await writeFile(path.join(bees, 'reviewer.yaml'), JSON.stringify({ ...valid, id: 'reviewer', name: 'Reviewer' }))
     const loaded = await loadProjectBeeProfiles(cwd)
     expect(loaded.map(entry => entry.profile.id)).toEqual(['reviewer', 'tester'])
-    expect(loaded[0]).toMatchObject({ source: { scope: 'project' }, sourceFile: '.anureo/bees/reviewer.yaml' })
+    expect(loaded[0]).toMatchObject({ source: { scope: 'project' }, sourceFile: '.anureo/bees/reviewer.yaml', categoryPath: [] })
     expect(JSON.stringify(loaded)).not.toContain(path.basename(cwd))
     expect(new Set(loaded.map(entry => entry.source.namespace)).size).toBe(1)
   } finally { await rm(cwd, { recursive: true, force: true }) }
@@ -64,5 +64,47 @@ test('ignores a profile directory that is a link out of the workspace', async ()
   } finally {
     await rm(cwd, { recursive: true, force: true })
     await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('discovers deep categories without entering directory junctions or other workspaces', async () => {
+  const { cwd, bees } = await workspace()
+  const other = await workspace()
+  const categoryPath = ['研发', 'Code Review', ...Array.from({ length: 65 }, () => 'x')]
+  try {
+    const deep = path.join(bees, ...categoryPath)
+    await mkdir(deep, { recursive: true })
+    await writeFile(path.join(deep, 'reviewer.yaml'), JSON.stringify(valid))
+    await writeFile(path.join(other.bees, 'external.yaml'), JSON.stringify(valid))
+    await symlink(other.bees, path.join(bees, 'external'), 'junction')
+    await symlink(bees, path.join(deep, 'ancestor'), 'junction')
+    const loaded = await loadProjectBeeProfiles(cwd)
+    expect(loaded.map(entry => entry.profile.id)).toEqual(['reviewer'])
+    expect(loaded[0]).toMatchObject({
+      categoryPath,
+      sourceFile: ['.anureo', 'bees', ...categoryPath, 'reviewer.yaml'].join('/'),
+    })
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+    await rm(other.cwd, { recursive: true, force: true })
+  }
+})
+
+test('removes conflicting IDs across branches before applying the sorted candidate limit', async () => {
+  const { cwd, bees } = await workspace()
+  const branch = path.join(bees, 'branch')
+  const skipped: string[] = []
+  const ids = Array.from({ length: 65 }, (_, index) => `bee-${String(index).padStart(2, '0')}`)
+  try {
+    await mkdir(branch)
+    await Promise.all(ids.map(id => writeFile(path.join(bees, `${id}.yaml`), JSON.stringify(valid))))
+    await writeFile(path.join(bees, 'extra.yaml'), JSON.stringify(valid))
+    await writeFile(path.join(branch, `${ids[0]}.yaml`), JSON.stringify(valid))
+    await writeFile(path.join(branch, `${ids[1]}.json`), JSON.stringify(valid))
+    const loaded = await loadProjectBeeProfiles(cwd, code => skipped.push(code))
+    expect(loaded.map(entry => entry.profile.id)).toEqual(ids.slice(1))
+    expect(skipped).toEqual(['SWARM_PROFILE_ID_CONFLICT', 'SWARM_PROFILE_LIMIT_EXCEEDED'])
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
   }
 })

@@ -3,7 +3,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 const string = { type: 'string', minLength: 1, maxLength: 16000 } as const
 function tool(name: string, description: string, properties: Record<string, object>, required: string[]): Tool {
   const mutates = ['bee_delegate', 'bee_assess', 'bee_cancel', 'bee_close', 'bee_finish'].includes(name)
-  return { name, description, inputSchema: { type: 'object', properties: { ...properties, ...(mutates ? { operationKey: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional <operationScope>:<nonce> for safe retries; obtain operationScope from bee_create, bee_delegate or bee_status.' } } : {}) }, required, additionalProperties: false }, annotations: { readOnlyHint: ['bee_status', 'bee_wait', 'bee_receive', 'bee_result_read', 'bee_profiles'].includes(name), destructiveHint: false, openWorldHint: false } }
+  return { name, description, inputSchema: { type: 'object', properties: { ...properties, ...(mutates ? { operationKey: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional <operationScope>:<nonce> for safe retries; obtain operationScope from bee_create, bee_delegate or bee_status.' } } : {}) }, required, additionalProperties: false }, annotations: { readOnlyHint: ['bee_status', 'bee_wait', 'bee_receive', 'bee_result_read', 'bee_profiles', 'bee_catalog'].includes(name), destructiveHint: false, openWorldHint: false } }
 }
 export const MANAGEMENT_TOOLS: Tool[] = [
   {
@@ -44,5 +44,6 @@ export const MANAGEMENT_TOOLS: Tool[] = [
   tool('bee_cancel', 'Cancel a task and wait for its stop outcome.', { taskId: string }, ['taskId']),
   tool('bee_finish', 'Finish an idle temporary Bee after all assignments are delivered. Fork its last completed turn and register a fixed Bee. Retry with the same beeId if registration fails after the fork.', { beeId: string }, ['beeId']),
   tool('bee_profiles', 'List fixed Bees and pending profile registrations created from completed temporary Bees in this workspace. Pass nextCursor as cursor to read the next page.', { cursor: string }, []),
+  tool('bee_catalog', 'Browse one level of the current session’s fixed Bee catalog. Pass categoryPath as exact directory segments, or [] for the root. Returns only immediate child categories and profiles at that level. Use the profile ID and scope to create a selected Bee.', { categoryPath: { type: 'array', items: { type: 'string', minLength: 1 } } }, ['categoryPath']),
   tool('bee_close', 'Cancel work and release a bee session.', { beeId: string }, ['beeId']),
 ]

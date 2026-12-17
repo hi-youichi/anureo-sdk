@@ -105,6 +105,7 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
   const compose = parseSwarmComposeOptions(options.compose ?? options.workflows)
   if (options.profiles !== undefined && options.profileEntries !== undefined) throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'Use either profiles or profileEntries')
   const profiles = new BeeProfileRegistry(options.profileEntries ?? (options.profiles ?? []).map(profile => ({ profile })))
+  const rootCatalog = options.profileEntries === undefined ? undefined : profiles.catalog([])
   let disposed = false
   return {
     async initialize(params) {
@@ -128,7 +129,10 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
       const displayedProfiles = generated.length ? new BeeProfileRegistry([
         ...profiles.entries, ...generated.filter(entry => !profiles.resolve(entry.profile.id, 'project')),
       ]) : profiles
-      const tools = promotion ? MANAGEMENT_TOOLS : MANAGEMENT_TOOLS.filter(tool => !['bee_finish', 'bee_profiles'].includes(tool.name))
+      const tools = MANAGEMENT_TOOLS.filter(tool => {
+        if (tool.name === 'bee_catalog') return rootCatalog !== undefined
+        return promotion !== undefined || !['bee_finish', 'bee_profiles'].includes(tool.name)
+      })
       const members = new BeeManager(params, sink, backendFor, profiles, limits, reviews, new HookRunner(options, options.evolution?.controller.hooks), options.evolution?.controller, runtime, promotion)
       const wrapTool = async (promise: Promise<unknown>): Promise<CallToolResult> => {
         try {
@@ -150,7 +154,7 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
         { tools: compose ? [...tools, ...mainComposeTools(!!compose.loadFile, !!compose.workflowAuthoring)] : tools,
           ...(compose ? { aliases: ['workflow_list', 'workflow_run', 'workflow_status'] } : {}) })
       try {
-        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(displayedProfiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile, !!compose?.workflowAuthoring, !!promotion), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
+        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(displayedProfiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile, !!compose?.workflowAuthoring, !!promotion, rootCatalog), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
         if (disposed) { await releaseSession(main); throw new HarnessSdkError('RUNTIME_DISPOSED') }
         const session = new SwarmSession(params, sink, capabilities, main, members, bridge, () => { sessions.delete(session) }, runner)
         sessions.add(session)

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createScriptedAdapter } from '@anureo/conformance'
@@ -275,7 +275,7 @@ test('a profile input binds the node client to a fixed Bee', async () => {
   expect(authoring.catalog.types.map(type => type.id)).toContain('BeeProfile@1')
 })
 
-test('a workflow step runs on a project fixed Bee loaded from the workspace', async () => {
+test('a Swarm session browses its project catalog snapshot and runs a workflow on a discovered Bee', async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'anureo-host-profile-dsl-'))
   const source = (profile: string) => `workflow audit(): Text {
   step check = agent respond(task: "Check boundaries", profile: "${profile}")
@@ -285,13 +285,14 @@ test('a workflow step runs on a project fixed Bee loaded from the workspace', as
   const memberInstructions: string[] = []
   let tools: Extract<McpServer, { type: 'http' }> | undefined
   let mainInstructions = ''
+  let ordinarySessionTools: McpServer[] | undefined
   let requests = 0
   const mcp = async (server: Extract<McpServer, { type: 'http' }>, method: string, params: object = {}) => {
     const response = await fetch(server.url, {
       method: 'POST', headers: { ...server.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++requests, method, params }),
     })
-    const envelope = await response.json() as { result: { content?: { text: string }[] } }
+    const envelope = await response.json() as { result: { isError?: boolean; content?: { text: string }[] } }
     return envelope.result
   }
   const call = async (name: string, args: object = {}) => JSON.parse((await mcp(tools!, 'tools/call', { name, arguments: args })).content![0]!.text)
@@ -308,7 +309,8 @@ test('a workflow step runs on a project fixed Bee loaded from the workspace', as
           async onOpen(params) {
             const main = params.mcpServers?.find(server => server.name === 'anureo-swarm')
             if (main?.type === 'http') { tools = main; mainInstructions = params.instructions ?? '' }
-            if (params.mcpServers?.some(server => server.name === 'anureo-swarm-member')) memberInstructions.push(params.instructions ?? '')
+            else if (params.mcpServers?.some(server => server.name === 'anureo-swarm-member')) memberInstructions.push(params.instructions ?? '')
+            else ordinarySessionTools = params.mcpServers ?? []
           },
           async execute(requestMessage, sink) {
             if (requestMessage.method !== 'input/submit') return
@@ -317,12 +319,27 @@ test('a workflow step runs on a project fixed Bee loaded from the workspace', as
             const prompt = requestMessage.params.input.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
             let text: string
             if (prompt === request) {
+              const root = await call('bee_catalog', { categoryPath: [] })
+              expect(root).toMatchObject({ categories: ['研发'], profiles: [{ id: 'general' }] })
+              expect(await call('bee_catalog', { categoryPath: ['研发'] })).toEqual({ categoryPath: ['研发'], categories: ['Compose'], profiles: [] })
+              const leaf = await call('bee_catalog', { categoryPath: ['研发', 'Compose'] })
+              expect(leaf).toMatchObject({ categories: [], profiles: [{ id: 'tester', profileScope: 'project', default: true }] })
+              expect(JSON.stringify(leaf)).not.toContain('Check boundary cases carefully.')
+              const absent = await mcp(tools!, 'tools/call', { name: 'bee_catalog', arguments: { categoryPath: ['unknown'] } })
+              expect(absent.isError).toBe(true)
+              expect(absent.content?.[0]?.text).toContain('SWARM_BEE_CATEGORY_NOT_FOUND')
+              expect((await call('bee_status')).bees).toEqual([])
+              const bee = await call('bee_create', { profileId: leaf.profiles[0].id, profileScope: leaf.profiles[0].profileScope })
+              expect(bee).toMatchObject({ profileId: 'tester', profileScope: 'project', sourceFile: '.anureo/bees/研发/Compose/tester.yaml' })
+              const delegated = await call('bee_delegate', { beeId: bee.beeId, task: 'Check boundaries', context: 'Test workspace', constraints: 'Read only', expectedOutput: 'Findings' })
+              expect(await call('bee_wait', { taskId: delegated.taskId })).toMatchObject({ state: 'completed' })
+              await call('bee_close', { beeId: bee.beeId })
               const catalog = await call('compose_dsl_catalog')
               const run = async (profile: string, nonce: string) => {
                 const started = await call('compose_dsl_run', { source: source(profile), args: {}, operationKey: `${catalog.operationScope}:${nonce}` })
                 return call('compose_status', { runId: started.runId, timeoutMs: 5000 })
               }
-              const good = await run('project/tester', 'good')
+              const good = await run(`${leaf.profiles[0].profileScope}/${leaf.profiles[0].id}`, 'good')
               const missing = await run('project/ghost', 'ghost')
               text = JSON.stringify({ good: good.status, goodResult: good.workflow?.result, missing: missing.status })
             } else text = JSON.stringify({ text: 'boundaries checked' })
@@ -340,11 +357,22 @@ test('a workflow step runs on a project fixed Bee loaded from the workspace', as
     send(message) { if (message.method === 'hx.event' && (message.params as HostEvent).event.type === 'turn/completed') finished.resolve() },
   }
   try {
-    await mkdir(path.join(cwd, '.anureo', 'bees'), { recursive: true })
-    await writeFile(path.join(cwd, '.anureo', 'bees', 'tester.yaml'), JSON.stringify({ name: 'Tester', description: 'Checks edge cases', instructions: 'Check boundary cases carefully.' }))
-    await writeFile(path.join(cwd, '.anureo', 'bees', 'broken.yaml'), '{ not yaml')
+    const beeRoot = path.join(cwd, '.anureo', 'bees')
+    await mkdir(path.join(beeRoot, '研发', 'Compose'), { recursive: true })
+    await writeFile(path.join(beeRoot, 'general.yaml'), JSON.stringify({ name: 'General', description: 'General work', instructions: 'Check general cases.' }))
+    await writeFile(path.join(beeRoot, '研发', 'Compose', 'tester.yaml'), JSON.stringify({ name: 'Tester', description: 'Checks edge cases', instructions: 'Check boundary cases carefully.' }))
+    await writeFile(path.join(beeRoot, 'broken.yaml'), '{ not yaml')
     await host.request(connection, 'hx.initialize', { protocolVersions: [1], clientInfo: { name: 'test', version: '1' } })
+    await host.request(connection, 'hx.session.create', { projectId: 'project', runtimeConfigId: 'fake', idempotencyKey: 'ordinary' })
+    expect(ordinarySessionTools).toEqual([])
+    expect(skipped).toEqual([])
     const { sessionId } = await host.request(connection, 'hx.session.create', { projectId: 'project', runtimeConfigId: 'fake', executionMode: 'swarm', idempotencyKey: 'create' })
+    expect(mainInstructions).toContain('"id":"general"')
+    expect(mainInstructions).toContain('"categories":["研发"]')
+    expect(mainInstructions).not.toContain('"id":"tester"')
+    expect(mainInstructions).not.toContain('Checks edge cases')
+    expect(mainInstructions).not.toContain('Check boundary cases carefully.')
+    await rename(path.join(beeRoot, '研发'), path.join(beeRoot, 'Quality'))
     await host.request(connection, 'hx.events.subscribe', { sessionId: sessionId!, afterSeq: 0 })
     await host.request(connection, 'hx.turn.start', { sessionId: sessionId!, idempotencyKey: 'run', expectedRevision: store.session(sessionId!).revision, input: [{ type: 'text', text: request }] })
     await finished.promise
@@ -352,14 +380,14 @@ test('a workflow step runs on a project fixed Bee loaded from the workspace', as
     const items = events.flatMap(({ event }) => event.type === 'item/completed' ? [event.payload.item] : [])
     const answer = items.find(item => item.type === 'agentMessage' && item.text?.includes('goodResult')) as { text: string } | undefined
     expect(JSON.parse(answer!.text)).toEqual({ good: 'completed', goodResult: 'boundaries checked', missing: 'failed' })
-    expect(mainInstructions).toContain('"id":"tester"')
-    // The tester Bee carried its profile instructions; the unknown profile never opened a member.
-    expect(memberInstructions.filter(text => text.includes('Check boundary cases carefully.'))).toHaveLength(1)
-    expect(memberInstructions).toHaveLength(1)
+    expect(memberInstructions).toHaveLength(2)
+    for (const instructions of memberInstructions) expect(instructions).toContain('Check boundary cases carefully.')
     const subagents = items.filter(item => item.type === 'subagent') as { extensions?: { swarm?: { kind?: string; profileId?: string; profileScope?: string; sourceFile?: string } } }[]
-    expect(subagents.map(item => item.extensions?.swarm)).toContainEqual(expect.objectContaining({ kind: 'fixed', profileId: 'tester', profileScope: 'project', sourceFile: '.anureo/bees/tester.yaml' }))
+    expect(subagents.map(item => item.extensions?.swarm)).toContainEqual(expect.objectContaining({ kind: 'fixed', profileId: 'tester', profileScope: 'project', sourceFile: '.anureo/bees/研发/Compose/tester.yaml' }))
     // The malformed profile was skipped and reported without blocking the session.
     expect(skipped).toContain('SWARM_PROFILE_LOAD_FAILED')
+    await host.request(connection, 'hx.session.create', { projectId: 'project', runtimeConfigId: 'fake', executionMode: 'swarm', idempotencyKey: 'new-snapshot' })
+    expect(mainInstructions).toContain('"categories":["Quality"]')
   } finally {
     await host.close()
     await rm(cwd, { recursive: true, force: true })
