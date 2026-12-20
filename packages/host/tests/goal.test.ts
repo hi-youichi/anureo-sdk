@@ -9,7 +9,7 @@ test('native Goal completion is persisted and unblocks queued input', async () =
   const adapter = new ScriptedHarnessAdapter()
   const host = new HarnessHost({
     store: new HarnessStore(':memory:'),
-    runtimes: [{ id: 'r', adapterId: 'fake', create: () => createClient({ adapter, identity: { adapterId: 'fake', runtimeConfigId: 'r' } }) }],
+    runtimes: [{ id: 'r', adapterId: 'codex', create: () => createClient({ adapter, identity: { adapterId: 'codex', runtimeConfigId: 'r' } }) }],
     projectRoot: () => tmpdir(),
     can: () => true,
   })
@@ -32,6 +32,11 @@ test('native Goal completion is persisted and unblocks queued input', async () =
       config: {}, capabilities: attached.capabilities ?? {}, capabilityRevision: 1,
       activeTurnIds: ['first'], status: 'running', backgroundTaskCount: 1,
     } })
+    for (let attempt = 0; attempt < 100 && host.publicSession(sessionId).activeTurnId !== 'first'; attempt++) await Bun.sleep(10)
+    const revisedGoal = { ...goal, objective: 'Finish the revised task' }
+    const edit = await host.request(connection, 'hx.goal.set', { sessionId, expectedRevision: host.publicSession(sessionId).revision, idempotencyKey: 'edit-goal', goal: revisedGoal })
+    expect(edit.state).toBe('completed')
+    expect(host.publicSession(sessionId)).toMatchObject({ activeTurnId: 'first', goal: { goal: revisedGoal, status: 'active' } })
     await backend.emit({ type: 'turn/completed', payload: { turnId: 'first', status: 'completed' } })
     for (let attempt = 0; attempt < 100; attempt++) {
       const current = host.publicSession(sessionId)
@@ -39,10 +44,10 @@ test('native Goal completion is persisted and unblocks queued input', async () =
       await Bun.sleep(10)
     }
     expect(await host.request(connection, 'hx.session.get', { sessionId }))
-      .toMatchObject({ status: 'ready', backgroundTaskCount: 1, goal: { goal, status: 'active' } })
+      .toMatchObject({ status: 'ready', backgroundTaskCount: 1, goal: { goal: revisedGoal, status: 'active' } })
     expect(adapter.calls.some(call => call.method === 'input/submit')).toBe(false)
 
-    const done = { goal: { ...goal, status: 'complete' }, status: 'cleared' } as const
+    const done = { goal: { ...revisedGoal, status: 'complete' }, status: 'cleared' } as const
     await backend.emit({ type: 'session/goal', payload: done })
     for (let attempt = 0; attempt < 100 && !adapter.calls.some(call => call.method === 'input/submit'); attempt++) await Bun.sleep(10)
     expect(host.publicSession(sessionId).goal).toEqual(done)

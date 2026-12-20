@@ -8,6 +8,10 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-20
+
+- Allow editing an active Codex Goal during a turn and send explicit Goal changes with user provenance.
+
 ## [0.3.29] - 2026-12-17
 
 - Discover project fixed Bee profiles recursively. Swarm injects the root catalog and uses `bee_catalog` to browse one relevant directory at a time.
