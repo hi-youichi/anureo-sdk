@@ -8,6 +8,10 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-20
+
+- Let an existing Codex Goal resume while the current turn is still running.
+
 ## [0.3.30] - 2026-12-20
 
 - Allow editing an active Codex Goal during a turn and send explicit Goal changes with user provenance.

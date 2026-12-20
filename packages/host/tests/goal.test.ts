@@ -1,12 +1,19 @@
 import { expect, test } from 'bun:test'
 import { tmpdir } from 'node:os'
-import { ScriptedHarnessAdapter } from '@anureo/conformance'
+import { FAKE_CAPABILITIES, ScriptedHarnessAdapter } from '@anureo/conformance'
 import { createClient } from '@anureo/sdk'
 import { HarnessHost, type HostConnection } from '../src/index'
 import { HarnessStore } from '../src/sqlite-bun'
 
 test('native Goal completion is persisted and unblocks queued input', async () => {
-  const adapter = new ScriptedHarnessAdapter()
+  const revisedGoal = { objective: 'Finish the revised task', status: 'active' }
+  const adapter = new ScriptedHarnessAdapter({
+    capabilities: { ...FAKE_CAPABILITIES, goal: { actions: ['set', 'clear', 'pause', 'resume'] } },
+    async execute(call) {
+      if (call.method === 'goal/pause') return { goal: { ...revisedGoal, status: 'paused' }, status: 'cleared' }
+      if (call.method === 'goal/resume') return { goal: revisedGoal, status: 'active' }
+    },
+  })
   const host = new HarnessHost({
     store: new HarnessStore(':memory:'),
     runtimes: [{ id: 'r', adapterId: 'codex', create: () => createClient({ adapter, identity: { adapterId: 'codex', runtimeConfigId: 'r' } }) }],
@@ -33,9 +40,14 @@ test('native Goal completion is persisted and unblocks queued input', async () =
       activeTurnIds: ['first'], status: 'running', backgroundTaskCount: 1,
     } })
     for (let attempt = 0; attempt < 100 && host.publicSession(sessionId).activeTurnId !== 'first'; attempt++) await Bun.sleep(10)
-    const revisedGoal = { ...goal, objective: 'Finish the revised task' }
     const edit = await host.request(connection, 'hx.goal.set', { sessionId, expectedRevision: host.publicSession(sessionId).revision, idempotencyKey: 'edit-goal', goal: revisedGoal })
     expect(edit.state).toBe('completed')
+    expect(host.publicSession(sessionId)).toMatchObject({ activeTurnId: 'first', goal: { goal: revisedGoal, status: 'active' } })
+    const pause = await host.request(connection, 'hx.goal.pause', { sessionId, expectedRevision: host.publicSession(sessionId).revision, idempotencyKey: 'pause-goal' })
+    expect(pause.state).toBe('completed')
+    expect(host.publicSession(sessionId)).toMatchObject({ activeTurnId: 'first', goal: { goal: { status: 'paused' } } })
+    const resume = await host.request(connection, 'hx.goal.resume', { sessionId, expectedRevision: host.publicSession(sessionId).revision, idempotencyKey: 'resume-goal' })
+    expect(resume.state).toBe('completed')
     expect(host.publicSession(sessionId)).toMatchObject({ activeTurnId: 'first', goal: { goal: revisedGoal, status: 'active' } })
     await backend.emit({ type: 'turn/completed', payload: { turnId: 'first', status: 'completed' } })
     for (let attempt = 0; attempt < 100; attempt++) {

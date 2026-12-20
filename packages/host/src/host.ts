@@ -569,10 +569,10 @@ export class HarnessHost {
       if(queueControl&&this.controlBusy.has(target))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
       const exclusive=!!current&&(metadataWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
-      // Codex edits the existing Goal independently of its active turn. Other
-      // adapters may need to submit a new kickoff when setting a Goal.
+      // Codex updates its existing Goal independently of the active turn.
       const mayEditLiveGoal=method==="hx.goal.set"&&current?.adapterId==="codex"&&current.goal?.status==="active";
-      const mayControlLiveGoal=method==="hx.goal.pause"||method==="hx.goal.clear"||mayEditLiveGoal;
+      const mayResumeLiveGoal=method==="hx.goal.resume"&&current?.adapterId==="codex"&&!!current.goal?.goal;
+      const mayControlLiveGoal=method==="hx.goal.pause"||method==="hx.goal.clear"||mayEditLiveGoal||mayResumeLiveGoal;
       if(exclusive&&(this.controlBusy.has(target)||!livePermissionChange&&!mayControlLiveGoal&&(current!.activeTurnId||current!.status==="running"||this.store.interactions(current!.id).some(i=>i.state!=="resolved"))))throw new HostError("SESSION_BUSY");
       if(method==="hx.interaction.respond"||method==="hx.interaction.cancel") {
         const item=this.store.interaction(current!.id,str(p,"interactionId"));
