@@ -1,8 +1,8 @@
 /** Publishes AHP runtime validation, compatibility checks and public JSON projections. */
 import Ajv2020 from 'ajv/dist/2020.js'
 import type { ErrorObject, ValidateFunction } from 'ajv'
-import schema from '../schema/v1/ahp.schema.json'
 import { AHP_METHOD_DEFINITIONS } from './generated/types'
+import { validators } from './generated/validators.mjs'
 import type {
   Capabilities, AhpEvent, AhpMethod, AhpRequestMap, AhpResultMap,
   InteractionRequested, InteractionResponse, JsonSchema, JsonValue, UserQuestion,
@@ -36,7 +36,7 @@ export class ProtocolValidationError extends Error {
 }
 /**
  * Test a value against a named AHP `$defs` entry without modifying it. An unknown name throws
- * during schema compilation. The caller must choose a `T` matching the definition.
+ * before validation. The caller must choose a `T` matching the definition.
  * The validators in this entry point leave format annotations unenforced.
  */
 export function validateDefinition<T = unknown>(name: string, value: unknown): value is T {
@@ -44,7 +44,7 @@ export function validateDefinition<T = unknown>(name: string, value: unknown): v
 }
 /**
  * Assert a named AHP definition, throwing ProtocolValidationError on a mismatch.
- * An unknown name throws a schema compilation error. The caller must match `T` to the definition.
+ * An unknown name throws. The caller must match `T` to the definition.
  */
 export function assertDefinition<T = unknown>(name: string, value: unknown): asserts value is T {
   const check = validator(name)
@@ -184,18 +184,12 @@ export function itemIdentity(sessionId: string, turnId: string, itemId: string):
 }
 
 const validationOptions = { strict: false, allErrors: true, validateFormats: false } as const
-const ajv = new Ajv2020(validationOptions)
-ajv.addSchema(schema)
-const validators = new Map<string, ValidateFunction>()
 
-/** Compile and cache an AHP definition on first use. Compilation failures propagate without populating the cache. */
+/** Look up a statically compiled validator for a named definition. */
 function validator(name: string): ValidateFunction {
-  let value = validators.get(name)
-  if (!value) {
-    value = ajv.compile({ $ref: `${schema.$id}#/$defs/${name}` })
-    validators.set(name, value)
-  }
-  return value
+  const check = Object.hasOwn(validators, name) ? validators[name] : undefined
+  if (!check) throw new Error(`Unknown AHP definition: ${name}`)
+  return check
 }
 
 /** Check the embedded schema and collect question failures without retaining submitted answers. */

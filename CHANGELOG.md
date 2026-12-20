@@ -8,6 +8,12 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.32]
+
+- Let Host clients restore removed queue items and move queued messages into contextual side chats, including chats in shared worktrees.
+- Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
+- Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
+
 ## [0.3.31] - 2026-12-20
 
 - Let an existing Codex Goal resume while the current turn is still running.

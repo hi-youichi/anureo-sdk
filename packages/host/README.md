@@ -69,6 +69,24 @@ Compose MCP tools. The catalog includes `Text`, `code readText`, `code joinText`
 and `agent respond` for ad hoc plans. Inline source is attached to the terminal
 Compose item so clients can display the plan that actually ran.
 
+### Restore a removed queue item
+
+A Host that advertises `queue-restore-v1` in `hx.initialize` accepts `hx.queue.restore`. Send the item ID, the completed removal operation ID, the current queue revision, and an idempotency key. The Host restores the original input, references, execution settings and turn identity. It places the item before its old successor or after its old predecessor when either is still queued, and uses the saved position otherwise. The queue keeps its current pause state.
+
+A removal receipt can restore only that specific removal. Queue clearing, completed or in-flight items, runtime binding changes, and permission downgrades do not yield a usable receipt for this operation.
+
+### Send one queued message
+
+With `queue-dispatch-v1` in `hx.initialize`, use `hx.queue.dispatch` to send a selected item while the session is idle. Pass the session and queue item IDs, the current queue revision, and an idempotency key. The Host records one dispatch request using the original execution snapshot. Other items keep their order and the queue keeps its pause state. Observe queue and turn events for execution progress after the Host accepts the request.
+
+### Move a queued message into a side chat
+
+With `queue-side-chat-v1` in `hx.initialize`, send `hx.queue.sideChat` with the source session ID, queue item ID, current queue revision, and idempotency key. The Host stages a native fork through the last settled turn. When there is no settled turn, it can fork before the active turn if the runtime supports that boundary. It commits the new session, original queue item, and removal from the source queue together. The completed operation identifies the new session and the original turn. The side chat then dispatches the item with its captured input and settings.
+
+Waiting items in the project workspace can move. A product workspace port can opt into worktree transfers with `withSharedWorktree`. Validate the canonical checkout and call the supplied commit while holding the same owner lock used for integration and discard. Use `store.hasActiveWorktreeSideChats(projectId, worktreeId)` under that lock before mutating the checkout. The Host includes staged forks in the check and releases a side chat's claim on archive once native execution has stopped. Restoring a side chat checks that the owner still has the checkout. The `queue-side-chat-worktree-v1` feature advertises support.
+
+If the source queue revision changes during preparation, the move fails and the Host disposes the staged runtime.
+
 ## Code structure
 
 - `src/host.ts`, `src/scoped-host.ts`: lifecycle, execution, and scoped APIs.

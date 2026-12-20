@@ -13,6 +13,8 @@ from those of the published 0.2.0 release. See the
 
 The Anureo Harness Protocol (AHP) v1 contract: a JSON Schema, generated TypeScript types, runtime validation, and version/capability negotiation helpers shared by every other Anureo SDK package.
 
+The named AHP validators are generated with the types and can run under a Content Security Policy that disallows string evaluation. Checking a caller-supplied schema uses the separate runtime compilation path in `validateJsonSchema`.
+
 The schema at `schema/v1/ahp.schema.json` is the single source of truth. TypeScript types, the method table, and runtime validators are generated from it — nothing is typed by hand. Validation runs on Ajv 8.20.0 with JSON Schema draft 2020-12.
 
 > Part of the [Anureo SDK workspace](../../README.md). Install with `npm install @anureo/protocol`.
