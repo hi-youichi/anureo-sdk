@@ -1,7 +1,7 @@
 {
   "name": "@anureo/adapter-hermes",
   "description": "Anureo SDK adapter for the Hermes canonical TUI gateway",
-  "version": "0.3.28",
+  "version": "0.3.32",
   "license": "Apache-2.0",
   "keywords": [
     "anureo",

@@ -62,7 +62,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version=$(node -p "require('./package.json').version")
-          for name in protocol sdk compose workflow conformance adapter-acp adapter-ahp adapter-claude adapter-codex adapter-hermes adapter-pi adapter-swarm host code-review refactor cli; do
+          for name in protocol sdk compose workflow conformance adapter-acp adapter-ahp adapter-claude adapter-codex adapter-hermes adapter-pi adapter-swarm host app code-review refactor cli; do
             published=$(npm view --prefer-online "@anureo/$name@$version" version 2>/dev/null || true)
             if [ "$published" = "$version" ]; then
               echo "Skipping @anureo/$name@$version (already published)"
@@ -82,7 +82,8 @@ jobs:
             # can cache an older packument, including a response that omits the new version.
             # The public registry can also take several minutes to serve metadata and tarballs.
             cache=$(mktemp -d)
-            if npm install --prefer-online --cache "$cache" --no-audit --no-fund --fetch-retries=0 "@anureo/compose@$version" "@anureo/workflow@$version" "@anureo/host@$version" "@anureo/cli@$version" "@anureo/code-review@$version" "@anureo/refactor@$version" "@anureo/conformance@$version"; then
+            if npm install --prefer-online --cache "$cache" --no-audit --no-fund --fetch-retries=0 "@anureo/app@$version" "@anureo/compose@$version" "@anureo/workflow@$version" "@anureo/host@$version" "@anureo/cli@$version" "@anureo/code-review@$version" "@anureo/refactor@$version" "@anureo/conformance@$version"; then
+              node -p "require.resolve('@anureo/app/host')"
               bun verify-compose-install.ts
               npx --no-install anureo --help
               npx --no-install anureo-review --help

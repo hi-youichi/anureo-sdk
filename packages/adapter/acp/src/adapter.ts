@@ -658,7 +658,12 @@ export class AcpBackendSession implements BackendSession {
   configure(data: Record<string, unknown>): void {
     if (Object.hasOwn(data, 'sessionTitle')) { this.sessionTitle = data.sessionTitle as string | null; return; }
     this.configurationData = { ...this.configurationData, ...data };
-    if (typeof data.currentModeId === 'string') this.configurationData.modes = { ...record(this.configurationData.modes), currentModeId: data.currentModeId };
+    if (typeof data.currentModeId === 'string') {
+      this.configurationData.modes = { ...record(this.configurationData.modes), currentModeId: data.currentModeId };
+      const options = this.configurationData.configOptions;
+      if (Array.isArray(options)) this.configurationData.configOptions = options.map(option =>
+        record(option).id === 'mode' ? { ...record(option), currentValue: data.currentModeId } : option);
+    }
     const descriptor = configuration(this.configurationData);
     const config = { ...this.config, ...descriptor.values };
     for (const key of this.configKeys.keys()) if (!descriptor.keys.has(key)) delete config[key];

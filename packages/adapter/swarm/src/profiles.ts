@@ -21,6 +21,8 @@ export interface BeeProfileRegistration {
   profile: BeeProfile
   source?: BeeProfileSource
   sourceFile?: string
+  /** Directory segments relative to the catalog root. An empty array marks a catalog entry at the root. */
+  categoryPath?: readonly string[]
 }
 /** A string addresses legacy unscoped data; an object addresses a specific origin. */
 export type BeeProfileReference = string | { id: string; source?: BeeProfileSource }
@@ -55,9 +57,19 @@ export class BeeProfileRegistry {
       if (entry.sourceFile !== undefined && (typeof entry.sourceFile !== 'string' || !entry.sourceFile.trim())) {
         throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'Expected a nonempty sourceFile')
       }
+      const categoryPath = entry.categoryPath
+      if (categoryPath !== undefined && (!Array.isArray(categoryPath) ||
+          categoryPath.some(segment => typeof segment !== 'string' || !segment || segment === '.' || segment === '..' || segment.includes('/') || segment.includes('\0')))) {
+        throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'Expected relative directory segments for categoryPath')
+      }
       const key = `${source?.scope ?? ''}/${profile.id}`
       if (this.byScope.has(key)) throw new HarnessSdkError('SWARM_INVALID_PROFILE', `Duplicate profile ${key}`)
-      const registration = { profile, ...(source ? { source } : {}), ...(entry.sourceFile ? { sourceFile: entry.sourceFile } : {}) }
+      const registration = {
+        profile,
+        ...(source ? { source } : {}),
+        ...(entry.sourceFile ? { sourceFile: entry.sourceFile } : {}),
+        ...(categoryPath ? { categoryPath: [...categoryPath] } : {}),
+      }
       this.byScope.set(key, registration)
       return registration
     })
@@ -66,6 +78,46 @@ export class BeeProfileRegistry {
     if (scope !== undefined) return this.byScope.get(`${scope}/${id}`)
     return this.byScope.get(`project/${id}`) ?? this.byScope.get(`user/${id}`) ?? this.byScope.get(`/${id}`)
   }
+
+  summary(entry: BeeProfileRegistration) {
+    const { id, name, description, model, effort } = entry.profile
+    return { id, name, description, profileScope: entry.source?.scope, default: this.resolve(id) === entry, model, effort }
+  }
+
+  catalog(categoryPath: readonly string[]) {
+    const categories = new Set<string>()
+    const profiles = []
+    for (const entry of this.entries) {
+      const location = entry.categoryPath
+      if (!location || location.length < categoryPath.length || !categoryPath.every((segment, index) => location[index] === segment)) continue
+      const child = location[categoryPath.length]
+      if (child !== undefined) {
+        categories.add(child)
+        continue
+      }
+      const summary = this.summary(entry)
+      profiles.push({
+        ...summary,
+        name: displayText(summary.name, 80),
+        description: displayText(summary.description, 160),
+        model: displaySetting(summary.model),
+        effort: displaySetting(summary.effort),
+      })
+    }
+    if (categoryPath.length > 0 && !categories.size && !profiles.length) {
+      throw new HarnessSdkError('SWARM_BEE_CATEGORY_NOT_FOUND', 'This classification path is absent from the session catalog')
+    }
+    return { categoryPath, categories: [...categories].sort(), profiles }
+  }
+}
+
+function displayText(text: string, limit: number): string {
+  const characters = [...text.replace(/\p{Cc}/gu, ' ')]
+  return characters.length <= limit ? characters.join('') : characters.slice(0, limit - 1).join('') + '…'
+}
+
+function displaySetting(value: string | undefined): string | undefined {
+  return value !== undefined && Buffer.byteLength(JSON.stringify(value)) <= 128 ? value : undefined
 }
 
 export function isBeeId(value: unknown): value is string {

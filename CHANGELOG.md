@@ -8,6 +8,24 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-21
+
+- Add the Google Antigravity CLI preset `createAntigravityAcpAdapter` to `@anureo/adapter-acp`.
+- Prefer the native ACP mode selector when a server also advertises legacy modes, and synchronize mode notifications without duplicate configuration entries.
+
+## [0.3.31] - 2026-12-20
+
+- Let an existing Codex Goal resume while the current turn is still running.
+
+## [0.3.30] - 2026-12-20
+
+- Allow editing an active Codex Goal during a turn and send explicit Goal changes with user provenance.
+
+## [0.3.29] - 2026-12-17
+
+- Discover project fixed Bee profiles recursively. Swarm injects the root catalog and uses `bee_catalog` to browse one relevant directory at a time.
+- Resolve catalog entries and Bee creation from the same session snapshot, so profile changes appear on the next session open.
+
 ## [0.3.28] - 2026-12-17
 
 - Added @anureo/app for read-only embedded applications, including a QuickJS runner, a Bun host and a sales example.
