@@ -8,6 +8,11 @@ marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-21
+
+- Add the Google Antigravity CLI preset `createAntigravityAcpAdapter` to `@anureo/adapter-acp`.
+- Prefer the native ACP mode selector when a server also advertises legacy modes, and synchronize mode notifications without duplicate configuration entries.
+
 ## [0.3.31] - 2026-12-20
 
 - Let an existing Codex Goal resume while the current turn is still running.

@@ -92,7 +92,7 @@ export function configuration(data: Record<string, unknown>): { options: ConfigO
     }
   }
   const modes = record(data.modes);
-  if (Array.isArray(modes.availableModes)) {
+  if (!keys.has('mode') && Array.isArray(modes.availableModes)) {
     const modeIds = modes.availableModes.map((mode) => record(mode).id).filter((id): id is string => typeof id === 'string');
     options.push({ id: 'mode', title: 'ACP mode', scope: 'session', schema: { type: 'string', enum: modeIds } });
     keys.set('mode', { id: 'mode', type: 'mode', options: modeIds });

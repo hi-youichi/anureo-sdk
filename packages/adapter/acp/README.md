@@ -118,6 +118,16 @@ The preset sets `RUST_LOG=error` unless the host already defines it, because hea
 
 Only the standard ACP surface is bridged: sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options. Grok's `x.ai/*` extension methods (fork, rewind, compaction, git, worktrees) and its private question and plan-review requests are not mapped yet. The adapter answers an unknown agent request with a JSON-RPC error so the agent cannot wait on it forever, and ignores unknown `x.ai/*` notifications. Grok Build is a beta; the preset follows its documented `grok agent stdio` behavior and is exercised against a scripted double, not a live agent.
 
+## Google Antigravity
+
+Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from
+`@anureo/adapter-acp` in the example above, passing the project directory as both
+the process and session working directory. The preset launches `agy acp` and
+reuses CLI credentials. Set `command` for an absolute path. The optional
+`processPerSession` and `sandbox` switches require support from the installed CLI.
+Read the session's model, mode and thought_level options after opening and after
+model changes. Close the session and dispose the client when done.
+
 ## Development
 
 ```sh
@@ -136,7 +146,7 @@ The conformance tests spawn a scripted ACP agent (implementing the standard wire
 - [`src/extensions.ts`](src/extensions.ts) — optional `_meta.ahp` and neutral goal capabilities.
 - [`src/stdio.ts`](src/stdio.ts), [`src/diagnostics.ts`](src/diagnostics.ts) — child-process transport, frame limits, redacted stderr tail.
 - [`src/stop.ts`](src/stop.ts), [`src/request-error.ts`](src/request-error.ts), [`src/file-changes.ts`](src/file-changes.ts) — stop reasons, native error translation, file-change projection.
-- [`src/dsh.ts`](src/dsh.ts), [`src/grok-build.ts`](src/grok-build.ts) — agent presets over `createAcpAdapter`; [`src/index.ts`](src/index.ts) is the only public entry.
+- [`src/antigravity.ts`](src/antigravity.ts), [`src/dsh.ts`](src/dsh.ts), [`src/grok-build.ts`](src/grok-build.ts) — agent presets over `createAcpAdapter`; [`src/index.ts`](src/index.ts) is the only public entry.
 - [`tests/`](tests) — scripted ACP peers in `tests/fixtures` (`dsh-acp.mjs`, `grok-acp.mjs`, `fake-acp.mjs`) driven as real child processes.
 
 ## Documentation
