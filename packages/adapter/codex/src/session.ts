@@ -152,7 +152,7 @@ export class CodexBackendSession implements BackendSession {
     if (this.controllingGoal) throw new HarnessSdkError('SESSION_BUSY')
     this.controllingGoal = true
     const disableGoal = () => { this.capabilities.goal = { actions: [] } }
-    const thread = { threadId: this.threadId }
+    const thread = { threadId: this.threadId, origin: 'user' }
     try {
       if (method === 'goal/clear') {
         const revision = this.goalRevision

@@ -12,6 +12,13 @@ import type { RefactorReport } from './results'
 export async function saveReport(report: RefactorReport): Promise<void> {
   const path = join(report.directory, 'report.json')
   const temporary = `${path}.tmp`
-  await writeFile(temporary, `${JSON.stringify(report, null, 2)}\n`)
+  const contents = `${JSON.stringify(report, null, 2)}\n`
+  await writeFile(temporary, contents).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.path) throw cause
+    throw Object.assign(new Error(`Could not write ${temporary}: ${cause.message}`, { cause }), {
+      code: cause.code,
+      path: temporary,
+    })
+  })
   await rename(temporary, path)
 }

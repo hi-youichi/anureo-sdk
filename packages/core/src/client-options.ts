@@ -106,6 +106,8 @@ export interface ClientOptions {
     maxItems?: number;
   };
 }
+export type ApprovalMode = 'manual' | 'auto' | 'bypass';
+
 /**
  * Supply input and per-submission policy to Session.submit. It validates the request before dispatch
  * and resolves with a Turn when it observes the native execution association, which can precede
@@ -122,4 +124,6 @@ export interface SubmitOptions {
   overrides?: AhpRequestMap['input/submit']['overrides'];
   /** Require valid JSON matching this schema in the final result. Requires session.capabilities.turn.outputSchema. */
   outputSchema?: AhpRequestMap['input/submit']['outputSchema'];
+  /** Local approval policy for structured output. The caller must authorize bypass before submission. */
+  approvalMode?: ApprovalMode;
 }

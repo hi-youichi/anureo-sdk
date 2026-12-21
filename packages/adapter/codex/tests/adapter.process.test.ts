@@ -503,10 +503,10 @@ describe('versioned controls and history', () => {
     expect(await set('edit', 'revised second goal')).toMatchObject({ goal: { objective: 'revised second goal', status: 'active' } })
     const writes = (await s.calls()).filter(call => ['thread/goal/set', 'thread/goal/clear'].includes(call.method ?? ''))
     expect(writes.map(call => [call.method, call.params])).toEqual([
-      ['thread/goal/set', { threadId: 'native-thread', objective: 'first goal' }],
-      ['thread/goal/clear', { threadId: 'native-thread' }],
-      ['thread/goal/set', { threadId: 'native-thread', objective: 'second goal', status: 'active' }],
-      ['thread/goal/set', { threadId: 'native-thread', objective: 'revised second goal' }],
+      ['thread/goal/set', { threadId: 'native-thread', origin: 'user', objective: 'first goal' }],
+      ['thread/goal/clear', { threadId: 'native-thread', origin: 'user' }],
+      ['thread/goal/set', { threadId: 'native-thread', origin: 'user', objective: 'second goal', status: 'active' }],
+      ['thread/goal/set', { threadId: 'native-thread', origin: 'user', objective: 'revised second goal' }],
     ])
   })
   test('publishes the clear when the replacement is rejected and permits a new attempt', async () => {

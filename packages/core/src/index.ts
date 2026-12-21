@@ -1,7 +1,7 @@
 // Root entry point for the application API, adapter contracts and host utilities.
 export { createClient, Client } from './client';
 export { Session } from './session';
-export type { BeforeInputDecision, BeforeInputEvent, BeforeInputHook, BeforeStopEvent, BeforeStopHook, BeforeToolEvent, BeforeToolHook, BeforeToolPolicy, ClientHooks, ClientOptions, InputTransformHook, InteractionHandlers, SubmitOptions } from './client-options';
+export type { ApprovalMode, BeforeInputDecision, BeforeInputEvent, BeforeInputHook, BeforeStopEvent, BeforeStopHook, BeforeToolEvent, BeforeToolHook, BeforeToolPolicy, ClientHooks, ClientOptions, InputTransformHook, InteractionHandlers, SubmitOptions } from './client-options';
 export { Turn } from './turn';
 export type { EventSubscriptionOptions, Input, RequestOptions, TurnResult } from './types';
 export type * from './ports';

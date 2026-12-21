@@ -60,6 +60,8 @@ export interface MemberBackend {
   client: Client
   route: BeeExecutionSelection['route']
   catalog?: SwarmBackendModelCatalog
+  /** An explicit DSL route can open fresh sessions and has no persistent profile route. */
+  workflowOnly?: true
 }
 
 function object(value: unknown): Record<string, unknown> {

@@ -1,8 +1,9 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { JsonObject } from '@anureo/protocol';
-import { createAcpAdapter, type AcpAdapter } from './adapter';
+import { AcpAdapter } from './adapter';
 import { DEFAULT_STDERR_TAIL_LINES } from './diagnostics';
+import { record } from './mapping';
 import type { AcpAdapterOptions } from './options';
 
 /** Authentication methods Grok Build advertises that work without a human: an API key or an already cached token. */
@@ -20,6 +21,8 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
   grokHome?: string;
   /** Pin one advertised authentication method instead of taking the first non-interactive one. */
   authMethodId?: string;
+  /** Use native JSON Schema on compatible Grok builds with a schema-capable model endpoint. Defaults to the MCP output path. */
+  nativeStructuredOutput?: boolean;
   /**
    * Opt into the allow-once policy for unattended hosts, overriding autoRespondPermission. The decision stays
    * on the client side and emits an ACP_PERMISSION_AUTO_ANSWERED notice. Requests without a matching option
@@ -53,11 +56,11 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
  * flow. `--no-leader` gives each adapter its own agent process, and `--no-auto-update` keeps the binary stable during a run.
  * RUST_LOG defaults to `error` because headless Grok otherwise logs nothing, which leaves the retained stderr tail empty.
  * The preset sets a 120,000 ms native request wait (excluding session/prompt) when requestTimeoutMs is omitted.
- * Only the standard ACP surface is bridged: Grok's `x.ai/*` extension methods and private questions are not.
+ * Native structured output uses Grok's prompt metadata when explicitly enabled on a compatible build.
  */
 export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): AcpAdapter {
   const {
-    grokHome, authMethodId, autoApprove = false, alwaysApprove = false, agentArgs = [],
+    grokHome, authMethodId, nativeStructuredOutput = false, autoApprove = false, alwaysApprove = false, agentArgs = [],
     rules, systemPromptOverride, agentProfile, pluginDirs, ...rest
   } = options;
   const meta: JsonObject = {
@@ -66,7 +69,7 @@ export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): Ac
     ...(agentProfile !== undefined ? { agentProfile } : {}),
     ...(pluginDirs ? { pluginDirs: [...pluginDirs] } : {}),
   };
-  return createAcpAdapter({
+  return new AcpAdapter({
     stderrTailLines: DEFAULT_STDERR_TAIL_LINES,
     requestTimeoutMs: 120_000,
     ...rest,
@@ -85,5 +88,11 @@ export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): Ac
     },
     ...(Object.keys(meta).length ? { sessionMeta: meta } : {}),
     ...(autoApprove ? { autoRespondPermission: 'allow-once' as const } : {}),
-  });
+  }, nativeStructuredOutput ? info => supportsStructuredOutputVersion(record(info._meta).agentVersion) : undefined);
+}
+
+/** Use the ACP handshake's agent version, which differs from the public CLI build number. */
+function supportsStructuredOutputVersion(version: unknown): boolean {
+  const match = typeof version === 'string' ? /^2\.(\d+)\.(\d+)$/.exec(version) : null;
+  return !!match && (Number(match[1]) > 0 || Number(match[2]) >= 15);
 }

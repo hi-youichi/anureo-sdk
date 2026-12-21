@@ -1,10 +1,11 @@
 // Owns per-session output admission, execution association, publication and revocation.
 import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { assertEvent, type AhpEventPayload, type AhpRequestMap, type AhpResultMap, type Capabilities, type HarnessError, type Item, type JsonSchema, type SessionOpenParams, type SessionState } from '@anureo/protocol'
+import { assertEvent, type AhpEventPayload, type AhpRequestMap, type AhpResultMap, type Capabilities, type HarnessError, type InteractionRequested, type InteractionResponse, type Item, type JsonSchema, type SessionOpenParams, type SessionState } from '@anureo/protocol'
 import { HarnessSdkError, sdkError } from '../errors'
+import type { ApprovalMode } from '../client-options'
 import { guardRequest } from '../requests/guard'
-import type { BackendSession, EventScope, HarnessAdapter, SessionEventSink, SessionMethod, StructuredOutputToolDefinition, StructuredOutputToolResult } from '../ports'
+import type { BackendSession, EventScope, HarnessAdapter, NativeInteractionResponder, SessionEventSink, SessionMethod, StructuredOutputToolDefinition, StructuredOutputToolResult } from '../ports'
 import type { OutputBridgeManager, OutputBridgeLease } from './bridge'
 import { OUTPUT_SERVER_NAME, toolError } from './tool'
 import { compileOutputSchema } from './schema'
@@ -68,14 +69,14 @@ export class OutputSession implements BackendSession {
    * Session owns request replay, caller wait cancellation and native-result validation. These waits
    * never release a live output lane.
    */
-  async execute<M extends SessionMethod>(method: M, original: AhpRequestMap[M]): Promise<AhpResultMap[M]> {
+  async execute<M extends SessionMethod>(method: M, original: AhpRequestMap[M], approvalMode?: ApprovalMode): Promise<AhpResultMap[M]> {
     if (this.disposed || this.releasing || !this.backend) throw new HarnessSdkError('SESSION_CLOSED')
     const params = structuredClone(original)
     if (this.locked && ['input/submit', 'review/start', 'compact/start', 'session/config/set', 'session/revert'].includes(method)) throw new HarnessSdkError('STRUCTURED_OUTPUT_BUSY')
     let submissionId: string | undefined
     try {
       submissionId = requestSubmissionId(method, params)
-      const prepared = await this.prepareSubmission(method, params, submissionId)
+      const prepared = await this.prepareSubmission(method, params, submissionId, approvalMode)
       if (this.disposed || this.releasing) throw new HarnessSdkError('SESSION_CLOSED')
       const result = await this.dispatch(method, prepared, this.backend)
       if (submissionId && result && typeof result === 'object' && 'turnId' in result && typeof result.turnId === 'string') {
@@ -178,11 +179,29 @@ export class OutputSession implements BackendSession {
         try { const operation = this.emit(event, scope); void operation.catch(cause => this.sink.fail(cause)); return true }
         catch (cause) { void this.sink.fail(cause); return false }
       },
-      requestInteraction: (request, responder) => this.sink.requestInteraction(request, responder),
+      requestInteraction: (request, responder) => this.requestInteraction(request, responder),
       resolveInteraction: result => this.sink.resolveInteraction(result),
       fail: cause => this.sink.fail(cause),
     }
   }
+  private async requestInteraction(request: InteractionRequested, responder: NativeInteractionResponder): Promise<InteractionResponse> {
+    if (request.kind === 'approval' && request.turnId && !this.disposed && !this.releasing) {
+      const output = this.byTurn.get(request.turnId)
+      const option = request.options.find(option => option.semantic === 'allowOnce')
+      if (option && output && this.locked === output && !output.finished && (output.approvalMode === 'bypass' ||
+        (output.approvalMode === 'auto' && output.mode === 'mcp' &&
+          !output.autoApproved && isOutputSubmission(request.input, output.outputId)))) {
+        output.autoApproved = true
+        const response = { kind: 'approval', optionId: option.id } as const
+        await responder(response)
+        await this.sink.emit({ type: 'notice', payload: { severity: 'info', code: 'WORKFLOW_APPROVAL_AUTO_ANSWERED',
+          message: `Approval answered in ${output.approvalMode} mode` } }, { turnId: request.turnId })
+        return response
+      }
+    }
+    return this.sink.requestInteraction(request, responder)
+  }
+
   /**
    * execute returns this rejection after preparation, dispatch or result projection fails. Reclaim
    * only definite submission failures; reject leaves already-bound work alive until its terminal.
@@ -674,10 +693,10 @@ export class OutputSession implements BackendSession {
    * Transform schema-bearing input and reserve the submission before returning params for dispatch.
    * Setup failures reject execute, which knows the original submission ID for definite-failure cleanup.
    */
-  private async prepareSubmission<M extends SessionMethod>(method: M, params: AhpRequestMap[M], submissionId: string | undefined): Promise<AhpRequestMap[M]> {
+  private async prepareSubmission<M extends SessionMethod>(method: M, params: AhpRequestMap[M], submissionId: string | undefined, approvalMode?: ApprovalMode): Promise<AhpRequestMap[M]> {
     if (method === 'input/submit') {
       const input = params as AhpRequestMap['input/submit']
-      if (input.outputSchema !== undefined) params = await this.prepareOutput(input, input.outputSchema) as AhpRequestMap[M]
+      if (input.outputSchema !== undefined) params = await this.prepareOutput(input, input.outputSchema, approvalMode) as AhpRequestMap[M]
     }
     if (submissionId !== undefined && !this.disposed && !this.releasing) this.unresolved.add(submissionId)
     return params
@@ -690,12 +709,12 @@ export class OutputSession implements BackendSession {
    * execute's recovery path, which reclaims definite failures. Dispatch and result observation remain
    * with execute and Session.
    */
-  private async prepareOutput(input: AhpRequestMap['input/submit'], schemaSource: JsonSchema): Promise<AhpRequestMap['input/submit']> {
+  private async prepareOutput(input: AhpRequestMap['input/submit'], schemaSource: JsonSchema, approvalMode?: ApprovalMode): Promise<AhpRequestMap['input/submit']> {
     if (this.outputs.size >= (this.limits.maxSubmissions ?? 1024)) throw new HarnessSdkError('BACKPRESSURE_EXCEEDED')
     const schema = compileOutputSchema(schemaSource)
-    const output = this.admitOutput(input.submissionId, schema)
+    const output = this.admitOutput(input.submissionId, schema, approvalMode)
+    if (output.mode !== 'native' || approvalMode === 'bypass') this.locked = output
     if (output.mode === 'native') return input
-    this.locked = output
     const prepared = fallbackInput(input, output)
     if (output.mode === 'tool') await this.configureTool({
       name: 'anureo_submit_result',
@@ -719,17 +738,18 @@ export class OutputSession implements BackendSession {
    * before reserving schema bytes and storing the submission. execute has established backend
    * attachment. Its definite-failure path owns reclaiming state if later setup or dispatch rejects.
    */
-  private admitOutput(submissionId: string, schema: PreparedSchema): Output {
+  private admitOutput(submissionId: string, schema: PreparedSchema, approvalMode?: ApprovalMode): Output {
     const backend = this.backend!
     const mode = backend.capabilities.turn?.outputSchema ? 'native' : backend.structuredOutputTool ? 'tool' : 'mcp'
     if (mode === 'mcp' && !this.lease) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED')
-    if (mode !== 'native' && (this.active.size || this.unresolved.size)) throw new HarnessSdkError('STRUCTURED_OUTPUT_BUSY')
+    if ((mode !== 'native' || approvalMode === 'bypass') && (this.active.size || this.unresolved.size)) throw new HarnessSdkError('STRUCTURED_OUTPUT_BUSY')
     if (mode === 'native' && [...this.outputs.values()].some(output => !isDeepStrictEqual(output.schema.schema, schema.schema))) throw new HarnessSdkError('SESSION_BUSY')
     const output: Output = {
       submissionId,
       outputId: `anureo_output_${randomBytes(24).toString('hex')}`,
       mode,
       schema,
+      approvalMode,
       attempts: 0,
       hasValue: false,
       text: new Map(),
@@ -789,6 +809,8 @@ interface Output {
   /** Opaque fallback contract identity, replaced by redact in projected observations. */
   outputId: string
   mode: 'native' | 'tool' | 'mcp'
+  approvalMode?: ApprovalMode
+  autoApproved?: boolean
   /** Candidate admission closes before terminal publication or definite rejection cleanup. */
   finished?: boolean
   schema: PreparedSchema
@@ -814,6 +836,19 @@ interface Output {
   /** Terminal sequence at admission, used to reject bindings to earlier executions. */
   admittedVersion: number
 }
+/** Match the ACP MCP tool identity and the argument envelope for the active output contract. */
+function isOutputSubmission(input: unknown, outputId: string): boolean {
+  if (!input || typeof input !== 'object' || !('tool_name' in input) || !('tool_input' in input)) return false
+  if (input.tool_name !== `${OUTPUT_SERVER_NAME}__submit_result` &&
+      input.tool_name !== `mcp__${OUTPUT_SERVER_NAME}__submit_result`) return false
+  let args: unknown = input.tool_input
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return false }
+  }
+  return !!args && typeof args === 'object' && !Array.isArray(args) &&
+    'outputId' in args && args.outputId === outputId && Object.hasOwn(args, 'value') && Object.keys(args).length === 2
+}
+
 /** emit clones these pairs, holdForBinding retains them and bind replays them through accept in order. */
 interface Envelope { event: AhpEventPayload; scope: EventScope }
 

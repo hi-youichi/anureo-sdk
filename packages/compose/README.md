@@ -241,6 +241,80 @@ workflow main(): Text {
 Constants are not expressions: they cannot reference other constants or appear
 inside an array or object literal.
 
+### Declaring agent nodes
+
+Declare a local `node` before `workflow` to share an agent prompt and its named input and output ports. Each `step = agent name(...)` call has its own identity and state. Port types come from the host catalog. The agent receives the prompt followed by a JSON object keyed by input port and returns a structured object keyed by output port.
+
+```text
+node review(document: Text) -> (summary: Text, findings: Text) = agent {
+  prompt: "Review the document for contradictions. Return a short summary and concrete findings."
+}
+
+workflow audit(document: Text, reviewerModel: Model): Text {
+  step review = agent review(document: document) using {
+    harness: "claude-native"
+    model: reviewerModel
+    approvalMode: "manual"
+  }
+  return review.findings
+}
+```
+
+Agent steps can use `using` with local or registered agents. Bind `harness` and `model` with a string literal, constant, or workflow parameter of type `Harness` or `Model` respectively. These settings select execution outside the data ports. Declare each node in the same file as its callers. An imported workflow keeps its own local nodes when expanded.
+
+`approvalMode` also accepts a literal, constant, or a workflow parameter of the built-in `ApprovalMode` type. It applies only to the current agent step.
+
+- `auto` is the default. The SDK approves the current step's authenticated structured-output MCP submission once when the harness offers a one-shot approval. Other requests follow the host's existing approval handling.
+- `manual` sends harness approval requests through the host's existing interaction handling.
+- `bypass` selects a one-shot approval when the harness offers one. The host must explicitly authorize the node via `authorizeBypass`; otherwise the step fails with `DSL_APPROVAL_BYPASS_DENIED`. Harness sandbox and native permission settings still apply.
+
+To run local agent definitions or select a `harness` or `model` in `using`, implement `resolveAgent(context, execution)` in `createDslHost`. Return agent options containing the initialized client and working directory for that execution. Register `Harness` and `Model` types for those fields. A registered agent keeps its action options when the step only sets `approvalMode`.
+
+### Declaring LLM nodes
+
+Declare a local `node` as `llm` to make one structured model request without opening an agent session. Its output ports form a closed JSON Schema. Compose passes the schema to the resolver, parses the returned object, validates it with the host's Zod types, and validates the ports again before publishing the node result.
+
+```text
+node triage(ticket: Text) -> (category: Category, urgent: Boolean, reply: Text) = llm {
+  prompt: "Classify the ticket and draft a concise reply."
+}
+
+workflow handleTicket(ticket: Text, model: Model): Text {
+  step result = llm triage(ticket: ticket) using {
+    model: model
+    baseUrl: "https://api.openai.com/v1"
+    apiKeyRef: "openai-main"
+  }
+  return result.reply
+}
+```
+
+`using` options belong to each LLM step, so separate calls can select different models, API base URLs, and key references. `Model` is a host-registered string type. `ApiBaseUrl` and `ApiKeyRef` are built-in string types. Keep key values in the host's secret source and put only reference names in workflow source:
+
+```ts
+import { createDslHost } from '@anureo/compose/dsl'
+import { z } from 'zod'
+
+const host = createDslHost({
+  types: [
+    { id: 'Text@1', schema: z.string() },
+    { id: 'Model@1', schema: z.string() },
+    { id: 'Boolean@1', schema: z.boolean() },
+    { id: 'Category@1', schema: z.enum(['billing', 'bug', 'account', 'other']) },
+  ],
+  actions: [],
+  openai: {
+    apiKeys: { 'openai-main': process.env.OPENAI_API_KEY! },
+  },
+})
+```
+
+The built-in `openai` resolver sends non-streaming requests to the Responses API at `<baseUrl>/responses` and requests strict JSON Schema output. Its default base URL is `https://api.openai.com/v1`. `resolveLlm(context, execution)` can replace it when a provider uses another request route or authentication scheme. Changing `baseUrl` alone does not change the API route: an OpenAI-compatible service that only implements `/chat/completions` needs a custom resolver. The custom resolver receives `{ prompt, model, schema, signal }` and returns the parsed output object. Forward `signal` to the HTTP request so workflow cancellation can abort it.
+
+`createOpenAiLlmResolver` and `createOpenAiLlmResolvers` are exported from `@anureo/compose/dsl`. Both use the Responses API route. The selected model and endpoint must support strict structured output; Compose also validates the returned object locally against the declared ports.
+
+The ModelGate deployment checked during development accepted `POST /chat/completions` with strict JSON Schema but returned `404` for `POST /responses`. Pointing the built-in resolver at that base URL is therefore insufficient; use `resolveLlm` with the Chat Completions route for that deployment. This is a route check for that deployment, not a claim that all ModelGate endpoints behave the same way.
+
 ### Importing workflows
 
 A workflow file can import other workflow files and call them as steps. An import
@@ -259,7 +333,7 @@ workflow main(path: Path): ReviewFindings {
 
 The compiler expands each call into the imported workflow's nodes, named
 `<step>.<node>` (`r.read`, `r.review`), so the plan, the runner and previews see
-one flat graph of `code` and `agent` nodes. Calling the same workflow twice
+one flat graph of `code`, `agent` and `llm` nodes. Calling the same workflow twice
 creates two independent copies. Inlined nodes carry the source range of the
 call, because the imported text is not part of the importing document. Import
 cycles, duplicate workflow names, unknown workflows and type mismatches at the
@@ -318,7 +392,7 @@ for the report data, and exposes the graph through `--plan`.
   define the application contract. [Run state](src/workflow-state.ts) gives nested agent calls
   access to the active run and tracks admission, pending work and sticky failures.
 - [DSL entry](src/dsl/index.ts) exposes the [compiler](src/dsl/compile.ts),
-  [host registry](src/dsl/host.ts), and [graph runner](src/dsl/run.ts).
+  [host registry](src/dsl/host.ts), [OpenAI resolver](src/dsl/openai.ts), and [graph runner](src/dsl/run.ts).
   The [parser](src/dsl/parser.ts) captures source ranges and import declarations. The compiler
   resolves imports through the caller's resolver and inlines them. The
   [plan contract](src/dsl/plan.ts) supplies data for preview and execution.

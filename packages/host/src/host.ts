@@ -1,5 +1,5 @@
 import { HarnessCatalogService } from "./catalog";
-import { createOwnedSwarmClient } from "./swarm-client";
+import { createOwnedSwarmClient, type ResolveWorkflowRuntime } from "./swarm-client";
 import { loadProjectBeeProfiles } from "./swarm-profiles";
 import { swarmComposeOptions } from "./swarm-workflows";
 import { createSwarmWorkflowAuthoring, inspectSwarmDsl, loadSwarmDsl } from "./swarm-dsl";
@@ -67,6 +67,8 @@ export interface HostOptions {
   allowComposeFiles?:(context:{projectId:string;ownerId:string;cwd:string})=>boolean|Promise<boolean>;
   /** Allow Swarm sessions to run revision-pinned declarative workspace workflows. */
   enableWorkflowDsl?:boolean;
+  /** Explicitly authorize workflow approval bypass for a trusted session and node. */
+  allowWorkflowApprovalBypass?:(context:{projectId:string;sessionId:string;ownerId:string;cwd:string;nodeId:string})=>boolean|Promise<boolean>;
   /** Register `.anureo/bees/<id>.yaml` in a Swarm session's workspace as project-scoped fixed Bees (read when the session opens). */
   enableProjectBeeProfiles?:boolean;
   /** Private state root for completed temporary Bees, scoped by project and owner. */
@@ -569,7 +571,10 @@ export class HarnessHost {
       if(queueControl&&this.controlBusy.has(target))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
       const exclusive=!!current&&(metadataWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
-      const mayControlLiveGoal=method==="hx.goal.pause"||method==="hx.goal.clear";
+      // Codex updates its existing Goal independently of the active turn.
+      const mayEditLiveGoal=method==="hx.goal.set"&&current?.adapterId==="codex"&&current.goal?.status==="active";
+      const mayResumeLiveGoal=method==="hx.goal.resume"&&current?.adapterId==="codex"&&!!current.goal?.goal;
+      const mayControlLiveGoal=method==="hx.goal.pause"||method==="hx.goal.clear"||mayEditLiveGoal||mayResumeLiveGoal;
       if(exclusive&&(this.controlBusy.has(target)||!livePermissionChange&&!mayControlLiveGoal&&(current!.activeTurnId||current!.status==="running"||this.store.interactions(current!.id).some(i=>i.state!=="resolved"))))throw new HostError("SESSION_BUSY");
       if(method==="hx.interaction.respond"||method==="hx.interaction.cancel") {
         const item=this.store.interaction(current!.id,str(p,"interactionId"));
@@ -931,18 +936,22 @@ export class HarnessHost {
           const allowFiles=await this.options.allowComposeFiles?.({projectId:record.projectId,ownerId:record.ownerId,cwd:record.cwd});
           compose=await swarmComposeOptions(record.cwd,{allowFiles,onDiscoveryError:()=>this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED")});
         }catch{this.options.onError?.("SWARM_COMPOSE_LOAD_FAILED");}
-        if(this.options.enableWorkflowDsl&&!record.managed){
+        const workflowEnabled=this.options.enableWorkflowDsl&&!record.managed;
+        if(workflowEnabled){
           const cwd=record.cwd;
+          const allowBypass=this.options.allowWorkflowApprovalBypass;
+          const authorizeBypass=allowBypass&&(({nodeId}: {nodeId:string})=>allowBypass({projectId:record.projectId,sessionId:record.id,ownerId:record.ownerId,cwd,nodeId}));
           compose={
             ...compose,registrations:compose?.registrations??[],
-            loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal),
-            workflowAuthoring:createSwarmWorkflowAuthoring(cwd),
+            loadWorkflow:(file,revision,signal)=>loadSwarmDsl(cwd,file,revision,signal,authorizeBypass),
+            workflowAuthoring:createSwarmWorkflowAuthoring(cwd,authorizeBypass),
           };
         }
         const profileEntries=this.options.enableProjectBeeProfiles?await loadProjectBeeProfiles(record.cwd,code=>this.options.onError?.(code)).catch(()=>{this.options.onError?.("SWARM_PROFILE_LOAD_FAILED");return undefined;}):undefined;
         const promotionRoot=this.options.beePromotionDirectory;
         const beePromotion=promotionRoot?{directory:path.join(promotionRoot,createHash("sha256").update(JSON.stringify([record.projectId,record.ownerId])).digest("hex"))}:undefined;
-        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion,profileEntries);
+        const resolveWorkflowRuntime:ResolveWorkflowRuntime|undefined=workflowEnabled?id=>this.workflowRuntime(record,descriptor,id):undefined;
+        client=await createOwnedSwarmClient(backend,cached&&cached.cache.state!=='empty'?{default:{status:'available',models:(cached.models??[]).map(model=>({id:model.id,name:model.name,isDefault:model.isDefault,efforts:model.effortLevels?.map(id=>({id})),defaultEffort:model.defaultEffort})),...(descriptor.adapterId==='codex'?{effortConfigKey:'effort' as const}:{})}}:undefined,compose,()=>descriptor.create(context),beePromotion,profileEntries,resolveWorkflowRuntime);
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;
@@ -969,6 +978,49 @@ export class HarnessHost {
       }finally{this.releaseRuntime(descriptor.id);}throw cause;
     }
   }
+  private workflowRuntime(record: SessionRecord, parent: RuntimeRegistration, id: string): ReturnType<ResolveWorkflowRuntime> {
+    const target = this.runtimes.find(runtime => runtime.id === id && runtime.available !== false);
+    if (!target) throw new HostError("HARNESS_UNAVAILABLE", `Workflow harness '${id}' is unavailable`);
+    const assertAvailable = () => {
+      if (this.shuttingDown) throw new HostError("HOST_CLOSED");
+      if (!this.runtimes.includes(target) || target.available === false) throw new HostError("HARNESS_UNAVAILABLE");
+    };
+    return {
+      identity: { adapterId: target.adapterId, runtimeConfigId: id },
+      acquire: async (params, signal) => {
+        assertAvailable();
+        signal?.throwIfAborted();
+        const config = { ...params.config };
+        let permissionMode = params.permissionMode;
+        const inherited = config.permissionMode ?? permissionMode;
+        if (inherited !== undefined && (target.adapterId !== parent.adapterId || target.providerId !== parent.providerId)) {
+          // Native modes have different meanings. Select the read-only mode where the target defines one.
+          if (target.adapterId === "codex") permissionMode = "read-only";
+          else if (target.adapterId === "claude") permissionMode = "plan";
+          else throw new HostError("SWARM_PERMISSION_MODE_UNSUPPORTED", "The selected harness cannot inherit the Swarm session's permission mode");
+          config.permissionMode = permissionMode;
+        }
+        await this.options.validateConfig?.({ principal: { userId: record.ownerId, mode: "on" }, sessionId: record.id, projectId: record.projectId, runtimeConfigId: id, adapterId: target.adapterId, config: { ...config, ...(permissionMode && config.permissionMode === undefined ? { permissionMode } : {}) } });
+        const authStatus = target.getAuthStatus ? await target.getAuthStatus() : target.authStatus;
+        if (authStatus === "required") throw new HostError("AUTH_REQUIRED");
+        assertAvailable();
+        signal?.throwIfAborted();
+        const { busy, limit } = this.capacity(id);
+        if (limit > 0 && busy >= limit) throw new HostError("HARNESS_CAPACITY_EXCEEDED");
+        this.activeCounts.set(id, (this.activeCounts.get(id) ?? 0) + 1);
+        const release = () => this.releaseRuntime(id);
+        try {
+          const context = target.adapterId === "codex" ? { commandOutputPrivacy: new PersistentSecretRedactor(this.store, record.id) } : undefined;
+          const owner = await target.create(context);
+          return { owner, params: { ...params, permissionMode, config }, release };
+        } catch (cause) {
+          release();
+          throw cause;
+        }
+      },
+    };
+  }
+
   private releaseMcp(binding:RuntimeMcpBinding|undefined):void {
     try{binding?.release();}catch{try{this.options.onError?.("RUNTIME_MCP_RELEASE_FAILED");}catch{}}
   }

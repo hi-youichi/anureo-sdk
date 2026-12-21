@@ -46,7 +46,7 @@ export interface AgentWorktree {
  * a scratch removal failure takes precedence. */
 export async function withWorktreeBaseline<T>(cwd: string, use: (baseline: WorktreeBaseline) => Promise<T>): Promise<T> {
   const root = await realpath((await git(cwd, 'rev-parse', '--show-toplevel')).replace(/\r?\n$/, ''))
-  const scope = relative(root, cwd)
+  const scope = relative(root, await realpath(cwd))
   const directory = await temporary('baseline')
   try {
     const baseline = await snapshotBaseline({ root, scope, directory })

@@ -219,9 +219,23 @@ async function removeSessionLockOwner(lockPath: string, owner: string): Promise<
 
 /** A replacement lock is already populated, so rmdir cannot remove it. */
 async function removeEmptyLockDirectory(lockPath: string): Promise<void> {
-  await rmdir(lockPath).catch((cause: NodeJS.ErrnoException) => {
-    if (cause.code !== "ENOENT" && cause.code !== "ENOTEMPTY" && cause.code !== "EEXIST") throw cause;
-  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rmdir(lockPath);
+      return;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST") return;
+      if (process.platform !== "win32" || (code !== "EPERM" && code !== "EACCES")) throw error;
+      // Windows may deny removal while another opener examines the lock or has replaced it.
+      const owners = await readdir(lockPath).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "ENOENT") throw cause;
+      });
+      if (!owners || owners.length > 0) return;
+      if (attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 }
 
 /** Treat only ESRCH for a valid positive PID as proof; permission errors leave the lock intact. */

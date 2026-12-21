@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createScriptedAdapter } from '@anureo/conformance'
-import { createClient, HarnessSdkError } from '@anureo/sdk'
+import { createClient, HarnessSdkError, type Client } from '@anureo/sdk'
 import { z } from 'zod'
 import { compileWorkflow, createDslHost, runWorkflow, type ActionBinding, type CompiledWorkflow, type PortValues, type RunEvent, type WorkflowHost } from './index'
 
@@ -100,6 +100,95 @@ test('reports invalid links, duplicate bindings, missing inputs, literal and ret
     expect(code).toBe(expected!)
     expect(source.slice(span.start, span.end)).toBe(excerpt!)
   }
+})
+
+test('checks local node declarations, ports, and execution options before dispatch', () => {
+  const host = createDslHost({
+    types: [{ id: 'Number@1', schema: z.number() }, { id: 'Model@1', schema: z.string() }],
+    actions: [code('one', () => ({ value: 1 }))],
+  })
+  const node = 'node echo(n: Number) -> (value: Number) = agent { prompt: "Echo n" }'
+  const source = `${node}\nworkflow run(n: Number): Number { step a = agent echo(n: n) return a.value }`
+  expect(compile(source, host).plan.nodes[0]).toMatchObject({ kind: 'agent', action: 'echo@1', definition: { prompt: 'Echo n' } })
+  for (const [invalid, expected] of [
+    [source.replace('node echo', 'node one'), 'DSL_DUPLICATE_ACTION'],
+    [source.replace('value: Number', 'value: Number, value: Number'), 'DSL_DUPLICATE_PORT'],
+    [source.replace('-> (value: Number)', '-> ()'), 'DSL_REQUIRED_OUTPUT'],
+    [source.replace('Echo n', ' '), 'DSL_EMPTY_PROMPT'],
+    [source.replace('a.value', 'a.other'), 'DSL_UNKNOWN_PORT'],
+    [source.replace('return', 'using { effort: "high" } return'), 'DSL_UNKNOWN_EXECUTION_OPTION'],
+    [source.replace('return', 'using { model: n } return'), 'DSL_TYPE_MISMATCH'],
+    [source.replace('return', 'using { model: "a", model: "b" } return'), 'DSL_DUPLICATE_BINDING'],
+    ['workflow run(): Number { step a = code one using { model: "a" } return a.value }', 'DSL_INVALID_USING'],
+  ]) {
+    const result = compileWorkflow(invalid!, host.catalog)
+    expect(result.ok ? undefined : result.diagnostics[0]?.code).toBe(expected!)
+  }
+  const compiled = compile(source, host)
+  expect(() => runWorkflow(compiled, { n: 1 }, host, { maxConcurrency: 1 })).toThrow('cannot resolve execution')
+})
+
+test('uses auto by default and requires the host to authorize bypass', async () => {
+  const submitted: (string | undefined)[] = []
+  const client = {
+    sessions: { create: async () => ({
+      capabilities: { turn: { outputSchema: true } },
+      submit: async ({ approvalMode }: { approvalMode?: string }) => {
+        submitted.push(approvalMode)
+        return { result: async () => ({ status: 'completed', text: '{"value":1}' }) }
+      },
+      close: async () => {}, dispose: async () => {},
+    }) },
+  } as unknown as Client
+  const registry = {
+    types: [{ id: 'Number@1', schema: z.number() }],
+    actions: [{
+      id: 'answer@1', kind: 'agent', inputs: [], outputs: [{ id: 'value', type: 'Number@1' }],
+      prompt: () => 'One', options: () => ({ client, cwd: process.cwd() }),
+    }],
+  } as const
+  const host = createDslHost(registry)
+  const workflow = (options = '', params = '') => `workflow run(${params}): Number {
+    step a = agent answer ${options}
+    return a.value
+  }`
+  const check = (source: string, args: unknown = {}, target = host) =>
+    runWorkflow(compile(source, target), args, target, { maxConcurrency: 1 })
+  expect(await check(workflow()).result).toEqual({ status: 'succeeded', value: 1 })
+  const parameterized = workflow('using { approvalMode: mode }', 'mode: ApprovalMode')
+  expect(await check(parameterized, { mode: 'manual' }).result).toEqual({ status: 'succeeded', value: 1 })
+  const denied = check(parameterized, { mode: 'bypass' })
+  expect(await denied.result).toMatchObject({ status: 'failed' })
+  expect(denied.snapshot().nodes.a).toMatchObject({ code: 'DSL_APPROVAL_BYPASS_DENIED' })
+  const trusted = createDslHost({ ...registry, authorizeBypass: async ({ nodeId }) => nodeId === 'a' })
+  expect(await check(parameterized, { mode: 'bypass' }, trusted).result).toEqual({ status: 'succeeded', value: 1 })
+  expect(submitted).toEqual(['auto', 'manual', 'bypass'])
+  expect(compileWorkflow(workflow('using { approvalMode: "always" }'), host.catalog)).toMatchObject({
+    ok: false, diagnostics: [{ code: 'DSL_INVALID_LITERAL_TYPE' }],
+  })
+})
+
+test('inlined workflow calls preserve dependencies on their local agents’ execution options', () => {
+  const host = createDslHost({
+    types: [{ id: 'Number@1', schema: z.number() }, { id: 'Model@1', schema: z.string() }],
+    actions: [{ id: 'pick@1', kind: 'code', inputs: [], outputs: [{ id: 'model', type: 'Model@1' }], invoke: () => ({ model: 'example' }) }],
+  })
+  const result = compileWorkflow(`import "./lib.workflow"
+workflow run(): Number {
+  step using = code pick
+  step call = workflow lib
+  using.model -> call.selected
+  return call.result
+}`, host.catalog, {
+    resolveImport: () => ({ id: './lib.workflow', source: `node echo() -> (value: Number) = agent { prompt: "Return one" }
+workflow lib(selected: Model): Number {
+  step a = agent echo using { model: selected }
+  return a.value
+}` }),
+  })
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
+  expect(result.workflow.plan.edges).toMatchObject([{ from: { node: 'using', port: 'model' }, to: { node: 'call.a', port: 'using.model' } }])
+  expect(result.workflow.plan.nodes[1]).toMatchObject({ id: 'call.a', definition: { prompt: 'Return one' }, using: [{ id: 'model', type: 'Model@1' }] })
 })
 
 test('applies only missing defaults and preserves falsy and null data through ports', async () => {

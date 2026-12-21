@@ -11,7 +11,8 @@ type Parsed = ReturnType<typeof parse>
 type Source = PortRef | { input: string } | { literal: JsonValue }
 type Binding = { source: Source; span: SourceSpan }
 type Ports = Pick<ActionSpec, 'inputs' | 'outputs'>
-type Entry = { ast: Parsed['steps'][number]; ports: Ports; action?: ActionSpec; child?: CompiledWorkflow }
+type LocalDefinition = { action: ActionSpec; definition: NonNullable<Node['definition']>; span: SourceSpan }
+type Entry = { ast: Parsed['steps'][number]; ports: Ports; action?: ActionSpec; child?: CompiledWorkflow; definition?: Node['definition']; using?: Node['using'] }
 type Node = WorkflowPlan['nodes'][number]
 type Edge = WorkflowPlan['edges'][number]
 type PlanBinding = WorkflowPlan['bindings'][number]
@@ -148,6 +149,29 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
     constants.set(constant.name.text, constant)
   }
 
+  const localNodes = new Map<string, LocalDefinition>()
+  function declaredPorts(ports: Parsed['nodes'][number]['inputs']) {
+    const names = new Map<string, SourceSpan>()
+    return ports.map(({ name, type }) => {
+      const first = names.get(name.text)
+      if (first) report('DSL_DUPLICATE_PORT', `Duplicate port '${name.text}'.`, name, first)
+      names.set(name.text, name)
+      return { id: name.text, type: typeNamed(type) }
+    })
+  }
+  for (const node of ast.nodes) {
+    const first = localNodes.get(node.name.text)
+    if (first || actions.has(node.name.text)) {
+      report('DSL_DUPLICATE_ACTION', `Action '${node.name.text}' is already defined.`, node.name, first?.span)
+    }
+    if (!node.outputs.length) report('DSL_REQUIRED_OUTPUT', 'A workflow-defined model node requires at least one output.', node.name)
+    const action: ActionSpec = {
+      id: `${node.name.text}@1`, kind: node.kind,
+      inputs: declaredPorts(node.inputs).map(port => ({ ...port, required: true })), outputs: declaredPorts(node.outputs),
+    }
+    localNodes.set(node.name.text, { action, definition: { prompt: node.prompt }, span: node.name })
+  }
+
   for (const step of ast.steps) {
     const first = steps.get(step.id.text)
     if (first) report('DSL_DUPLICATE_STEP', `Duplicate step '${step.id.text}'.`, step.id, first.ast.id)
@@ -158,11 +182,12 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
       const ports = { inputs: child.plan.inputs, outputs: [{ id: importedResultPort, type: child.plan.result.type }] }
       entry = { ast: step, ports, child }
     } else {
-      const action = actions.get(step.action.text)
+      const local = localNodes.get(step.action.text)
+      const action = local?.action ?? actions.get(step.action.text)
       if (!action || action.kind !== step.kind) {
         report('DSL_UNKNOWN_ACTION', `Unknown ${step.kind} action '${step.action.text}'.`, step.action)
       }
-      entry = { ast: step, ports: action, action }
+      entry = { ast: step, ports: action, action, definition: local?.definition }
     }
     for (const port of [...entry.ports.inputs, ...entry.ports.outputs]) {
       const type = types.get(registeredName(port.type) ?? '')
@@ -196,34 +221,56 @@ function compile(ast: Parsed, catalog: DslCatalog, imported: ReadonlyMap<string,
   }
 
   const bindings: PlanBinding[] = []
-  for (const step of ast.steps) {
-    for (const binding of step.bindings) {
-      const to = endpoint({ node: step.id, port: binding.port }, 'inputs')
-      // A name is a constant when declared, otherwise a workflow input. Constants behave as inline literals.
-      const value = binding.value
-      const constant = 'name' in value ? constants.get(value.name.text) : undefined
-      const literal = constant
-        ? { value: constant.value, span: (value as { name: SourceSpan }).name }
-        : 'literal' in value ? { value: value.literal, span: value.span } : undefined
-      let from: PlanBinding['from']
-      if (!literal) {
-        const { name } = value as Extract<typeof value, { name: unknown }>
-        const parameter = inputs.get(name.text)
-        if (!parameter) report('DSL_UNKNOWN_INPUT', `Unknown input or constant '${name.text}'.`, name)
-        checkType(parameter.type, to.type, name)
-        from = { input: name.text }
-      } else {
-        const type = usedTypes.get(to.type)!
-        let validate
-        try { validate = ajv.compile(type.schema) }
-        catch { report('DSL_INVALID_CATALOG', `Invalid schema for '${type.id}'.`, binding.port) }
-        if ('$async' in validate || !validate(literal.value)) {
-          report('DSL_INVALID_LITERAL_TYPE', `Literal does not match '${type.id}'.`, literal.span)
-        }
-        from = { literal: literal.value }
+  function addBinding(binding: Parsed['steps'][number]['bindings'][number], to: { ref: PortRef; type: TypeId }) {
+    // A name is a constant when declared, otherwise a workflow input. Constants behave as inline literals.
+    const value = binding.value
+    const constant = 'name' in value ? constants.get(value.name.text) : undefined
+    const literal = constant
+      ? { value: constant.value, span: (value as { name: SourceSpan }).name }
+      : 'literal' in value ? { value: value.literal, span: value.span } : undefined
+    let from: PlanBinding['from']
+    if (!literal) {
+      const { name } = value as Extract<typeof value, { name: unknown }>
+      const parameter = inputs.get(name.text)
+      if (!parameter) report('DSL_UNKNOWN_INPUT', `Unknown input or constant '${name.text}'.`, name)
+      checkType(parameter.type, to.type, name)
+      from = { input: name.text }
+    } else {
+      const type = usedTypes.get(to.type)!
+      let validate
+      try { validate = ajv.compile(type.schema) }
+      catch { report('DSL_INVALID_CATALOG', `Invalid schema for '${type.id}'.`, binding.port) }
+      if ('$async' in validate || !validate(literal.value)) {
+        report('DSL_INVALID_LITERAL_TYPE', `Literal does not match '${type.id}'.`, literal.span)
       }
-      bind(to.ref, from, binding.span)
-      bindings.push({ to: to.ref, from, span: binding.span })
+      from = { literal: literal.value }
+    }
+    bind(to.ref, from, binding.span)
+    bindings.push({ to: to.ref, from, span: binding.span })
+  }
+
+  for (const entry of steps.values()) {
+    const step = entry.ast
+    for (const binding of step.bindings) {
+      addBinding(binding, endpoint({ node: step.id, port: binding.port }, 'inputs'))
+    }
+    if (step.using?.length) {
+      entry.using = step.using.map(binding => {
+        const { text: id } = binding.port
+        if (id !== 'harness' && id !== 'model' && id !== 'baseUrl' && id !== 'apiKeyRef' && id !== 'approvalMode') {
+          report('DSL_UNKNOWN_EXECUTION_OPTION', `Unknown execution option '${id}'.`, binding.port)
+        }
+        if (step.kind === 'llm' && id !== 'model' && id !== 'baseUrl' && id !== 'apiKeyRef') {
+          report('DSL_INVALID_EXECUTION_OPTION', `LLM steps accept 'model', 'baseUrl' and 'apiKeyRef' in using; received '${id}'.`, binding.port)
+        }
+        if (step.kind === 'agent' && id !== 'harness' && id !== 'model' && id !== 'approvalMode') {
+          report('DSL_INVALID_EXECUTION_OPTION', `Agent steps do not accept '${id}' in using.`, binding.port)
+        }
+        const optionTypes = { harness: 'Harness', model: 'Model', baseUrl: 'ApiBaseUrl', apiKeyRef: 'ApiKeyRef', approvalMode: 'ApprovalMode' } as const
+        const type = typeNamed({ ...binding.port, text: optionTypes[id] })
+        addBinding(binding, { ref: { node: step.id.text, port: `using.${id}` }, type })
+        return { id, type, required: true }
+      })
     }
   }
 
@@ -294,9 +341,11 @@ function inline(
   const flatBindings: PlanBinding[] = []
   const flatEdges: Edge[] = []
 
-  for (const [id, { ast: step, action, ports, child }] of steps) {
+  for (const [id, { ast: step, action, ports, child, definition, using }] of steps) {
     if (!child) {
-      nodes.push({ id, kind: action!.kind, action: action!.id, inputs: ports.inputs, outputs: ports.outputs, span: step.span })
+      nodes.push({ id, kind: action!.kind, action: action!.id, inputs: ports.inputs, outputs: ports.outputs, span: step.span,
+        ...(definition && { definition }), ...(using && { using }),
+      })
       continue
     }
     // Inner nodes point at the call: the imported source is not part of this document.

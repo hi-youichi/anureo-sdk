@@ -170,9 +170,12 @@ export class Session implements SessionEventSink {
    */
   submit(options: SubmitOptions, wait: RequestOptions = {}): Promise<Turn> {
     try {
+      const { approvalMode, ...input } = options;
+      if (approvalMode !== undefined && !['manual', 'auto', 'bypass'].includes(approvalMode)) throw new HarnessSdkError('INVALID_PARAMS');
+      if (approvalMode === 'bypass' && input.outputSchema === undefined) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'Bypass requires a structured turn');
       return this.submitExecution({
-        method: 'input/submit', options: { ...options, input: inputBlocks(options.input), delivery: options.delivery ?? 'native' },
-      }, wait);
+        method: 'input/submit', options: { ...input, input: inputBlocks(input.input), delivery: input.delivery ?? 'native' },
+      }, wait, approvalMode);
     } catch (cause) { return Promise.reject(cause); }
   }
   /**
@@ -632,7 +635,7 @@ export class Session implements SessionEventSink {
    * status publication. Caller abort/deadline ends only waiting; late binding and native work continue.
    * ID generation/cloning failures throw before dispatch; submit converts those throws to rejection.
    */
-  private submitExecution({ method, options }: ExecutionSubmission, wait: RequestOptions): Promise<Turn> {
+  private submitExecution({ method, options }: ExecutionSubmission, wait: RequestOptions, approvalMode?: SubmitOptions['approvalMode']): Promise<Turn> {
     wait = this.effectiveWait(wait);
     const waitError = requestWaitError(wait);
     if (waitError) return Promise.reject(waitError);
@@ -645,7 +648,7 @@ export class Session implements SessionEventSink {
       record = this.getOrCreateSubmission(submissionId);
     } catch (cause) { return Promise.reject(cause); }
     // Observe the association independently: no native acceptance receipt is required.
-    void this.dispatchOperation(method, params).catch(
+    void this.dispatchOperation(method, params, approvalMode).catch(
       /** submitExecution observes rejection independently of its binding wait; preserve the cause, but leave admitted dispatches pinned until failure-status publication. */
       cause => this.rejectSubmission({ record, cause, dispatch: record.requestId ? 'pending' : 'acknowledged' }),
     );
@@ -678,7 +681,7 @@ export class Session implements SessionEventSink {
    * not replace cached work. Serialization/cloning can throw to the surrounding caller; host deadlines
    * never cancel the cached outcome or its bookkeeping.
    */
-  private dispatchOperation<M extends SessionMethod>(method: M, params: AhpRequestMap[M]): Promise<AhpResultMap[M]> {
+  private dispatchOperation<M extends SessionMethod>(method: M, params: AhpRequestMap[M], approvalMode?: SubmitOptions['approvalMode']): Promise<AhpResultMap[M]> {
     try {
       assertRequest(method, params);
       if (params.sessionId !== this.id) throw new HarnessSdkError('SESSION_BINDING_MISMATCH');
@@ -699,7 +702,7 @@ export class Session implements SessionEventSink {
       try { this.reserveSubmission(params as AhpRequestMap[SubmissionMethod]); }
       catch (cause) { return Promise.reject(cause); }
     }
-    return this.cacheRequestOutcome({ method, params, key, fingerprint });
+    return this.cacheRequestOutcome({ method, params, key, fingerprint, approvalMode });
   }
   /**
    * dispatchOperation calls after replay checks and before reserving submission identity. Reclaim at
@@ -733,14 +736,14 @@ export class Session implements SessionEventSink {
    * Replays receive the same receipt/rejection without awaiting binding/status events; bookkeeping
    * failures end observation through fail rather than replace the cached outcome.
    */
-  private cacheRequestOutcome<M extends SessionMethod>({ method, params, key, fingerprint }: {
-    method: M; params: AhpRequestMap[M]; key: string; fingerprint: string;
+  private cacheRequestOutcome<M extends SessionMethod>({ method, params, key, fingerprint, approvalMode }: {
+    method: M; params: AhpRequestMap[M]; key: string; fingerprint: string; approvalMode?: SubmitOptions['approvalMode'];
   }): Promise<AhpResultMap[M]> {
     const inputQueue = this.inputQueue;
     const gated = inputQueue && (method === 'input/submit' || method === 'turn/steer') ? deferred<AhpResultMap[M]>() : undefined;
     let cancelledInputs: string[] | undefined;
     const requestOutcome = gated?.promise ?? Promise.race([
-      Promise.resolve().then(() => this.executeRequest(method, params, cancelledInputs)),
+      Promise.resolve().then(() => this.executeRequest(method, params, cancelledInputs, approvalMode)),
       this.ended.promise,
     ]);
     const entry = { fingerprint, result: requestOutcome, settled: false };
@@ -769,7 +772,7 @@ export class Session implements SessionEventSink {
           guardRequest(candidate.method, candidate.params, this.id, this.capabilities);
         },
         dispatch: candidate => {
-          void Promise.race([this.executeRequest(candidate.method, candidate.params), this.ended.promise])
+          void Promise.race([this.executeRequest(candidate.method, candidate.params, undefined, approvalMode), this.ended.promise])
             .then(result => gated.resolve(result as AhpResultMap[M]), gated.reject);
         },
         reject: cause => {
@@ -790,9 +793,9 @@ export class Session implements SessionEventSink {
    * observation closure wins its race; execution and state effects can still finish after that race.
    * The caller owns outcome bookkeeping and never retries native work automatically.
    */
-  private async executeRequest<M extends SessionMethod>(method: M, params: AhpRequestMap[M], cancelledInputs?: string[]): Promise<AhpResultMap[M]> {
+  private async executeRequest<M extends SessionMethod>(method: M, params: AhpRequestMap[M], cancelledInputs?: string[], approvalMode?: SubmitOptions['approvalMode']): Promise<AhpResultMap[M]> {
     const goalRevision = this.goalRevision;
-    const invoked = await this.invokeRequest(method, params);
+    const invoked = await this.invokeRequest(method, params, approvalMode);
     let nativeResult = invoked;
     if (method === 'session/interrupt' && cancelledInputs?.length) {
       const receipt = invoked as AhpResultMap['session/interrupt'];
@@ -815,7 +818,7 @@ export class Session implements SessionEventSink {
    * and cancellations in the registry so they share settlement with automatic handlers; dispatch other
    * methods to the attached backend. Throws/rejections become cached request failures without retries.
    */
-  private invokeRequest<M extends SessionMethod>(method: M, params: AhpRequestMap[M]): Promise<unknown> {
+  private invokeRequest<M extends SessionMethod>(method: M, params: AhpRequestMap[M], approvalMode?: SubmitOptions['approvalMode']): Promise<unknown> {
     if (!this.backend) throw new HarnessSdkError('NOT_INITIALIZED');
     if (method === 'interaction/respond') {
       const value = params as AhpRequestMap['interaction/respond'];
@@ -825,7 +828,7 @@ export class Session implements SessionEventSink {
       const value = params as AhpRequestMap['interaction/cancel'];
       return this.interactions.cancel(value.interactionId, value.reason);
     }
-    return this.backend.execute(method, params);
+    return this.backend.execute(method, params, approvalMode);
   }
   /**
    * executeRequest projects only after native-result validation. Redact history before the optional

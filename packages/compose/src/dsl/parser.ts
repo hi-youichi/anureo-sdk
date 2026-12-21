@@ -7,8 +7,10 @@ type Name = SourceSpan & { text: string }
 type Endpoint = { node: Name; port: Name }
 type BindingValue = { name: Name } | { literal: JsonValue; span: SourceSpan }
 type Binding = { port: Name; value: BindingValue; span: SourceSpan }
+type Port = { name: Name; type: Name }
+type Node = { name: Name; inputs: Port[]; outputs: Port[]; kind: 'agent' | 'llm'; prompt: string }
 type StepKind = ActionKind | 'workflow'
-type Step = { id: Name; kind: StepKind; action: Name; bindings: Binding[]; span: SourceSpan }
+type Step = { id: Name; kind: StepKind; action: Name; bindings: Binding[]; using?: Binding[]; span: SourceSpan }
 type Import = { specifier: string; span: SourceSpan }
 type Const = { name: Name; value: JsonValue; span: SourceSpan }
 type Edge = { from: Endpoint; to: Endpoint; span: SourceSpan }
@@ -57,12 +59,14 @@ const literalNames = new Set(['true', 'false', 'null'])
 export function parse(source: string) {
   const tokens = tokenize(source)
   let token = tokens.next().value
+  let following: Token | undefined
   let lastEnd = 0
   const at = (text: string) => token.text === text
   const take = () => {
     const previous = token
     lastEnd = previous.end
-    if (previous.kind !== 'end') token = tokens.next().value
+    if (previous.kind !== 'end') token = following ?? tokens.next().value
+    following = undefined
     return previous
   }
   const expect = (text: string) => {
@@ -139,6 +143,17 @@ export function parse(source: string) {
     return { port, value: { literal: value, span: { start, end: lastEnd } }, span: { start: port.start, end: lastEnd } }
   }
 
+  const ports = (): Port[] => {
+    expect('(')
+    const entries = list(')', () => {
+      const id = name()
+      expect(':')
+      return { name: id, type: name() }
+    })
+    expect(')')
+    return entries
+  }
+
   const imports: Import[] = []
   while (at('import')) {
     const first = take()
@@ -154,15 +169,29 @@ export function parse(source: string) {
     const value = literal()
     consts.push({ name: constName, value, span: span(first, { start: first.start, end: lastEnd }) })
   }
+  const nodes: Node[] = []
+  while (at('node')) {
+    take()
+    const nodeName = name()
+    const inputs = ports()
+    expect('->')
+    const outputs = ports()
+    expect('=')
+    const kind = token.text
+    if (kind !== 'agent' && kind !== 'llm') report('DSL_EXPECTED_ACTION', "Expected 'agent' or 'llm'.", token)
+    take()
+    expect('{')
+    expect('prompt')
+    expect(':')
+    const prompt = take()
+    const text = prompt.kind === 'text' ? blockText(prompt) : jsonString(prompt)
+    if (!text.trim()) report('DSL_EMPTY_PROMPT', `A ${kind} node requires a nonempty prompt.`, prompt)
+    expect('}')
+    nodes.push({ name: nodeName, inputs, outputs, kind, prompt: text })
+  }
   expect('workflow')
   const id = name()
-  expect('(')
-  const inputs = list(')', () => {
-    const parameter = name()
-    expect(':')
-    return { name: parameter, type: name() }
-  })
-  expect(')')
+  const inputs = ports()
   expect(':')
   const output = name()
   expect('{')
@@ -180,8 +209,8 @@ export function parse(source: string) {
     const stepId = name()
     expect('=')
     const kind = token.text
-    if (kind !== 'code' && kind !== 'agent' && kind !== 'workflow') {
-      report('DSL_EXPECTED_ACTION', "Expected 'code', 'agent' or 'workflow'.", token)
+    if (kind !== 'code' && kind !== 'agent' && kind !== 'llm' && kind !== 'workflow') {
+      report('DSL_EXPECTED_ACTION', "Expected 'code', 'agent', 'llm' or 'workflow'.", token)
     }
     take()
     const action = name()
@@ -192,11 +221,24 @@ export function parse(source: string) {
       bindings = list(')', binding)
       end = expect(')')
     }
-    steps.push({ id: stepId, action, kind, bindings, span: span(first, end) })
+    let using: Binding[] | undefined
+    // `using` remains legal as an identifier, including on an edge after a step.
+    if (at('using') && (following ??= tokens.next().value).text === '{') {
+      if (kind !== 'agent' && kind !== 'llm') report('DSL_INVALID_USING', "Only 'agent' and 'llm' steps can use execution options.", token)
+      take()
+      expect('{')
+      using = []
+      while (!at('}')) {
+        using.push(binding())
+        if (at(',')) take()
+      }
+      end = expect('}')
+    }
+    steps.push({ id: stepId, action, kind, bindings, using, span: span(first, end) })
   }
   expect('return')
   const result = endpoint()
   expect('}')
   if (token.kind !== 'end') report('DSL_EXPECTED_EOF', 'Expected the end of the workflow file.', token)
-  return { imports, consts, id, inputs, output, steps, edges, result }
+  return { imports, consts, nodes, id, inputs, output, steps, edges, result }
 }

@@ -139,11 +139,11 @@ export class AcpUpdateMapper {
    * turn/completed. Publication failures reject and leave prior mutations and events in place.
    * With no current turn, no items are published.
    */
-  async complete(): Promise<void> {
+  async complete({ promoteLastMessage = true } = {}): Promise<void> {
     // ACP carries no message phase. Like the Claude adapter, live agent text is commentary and the
     // turn's last non-empty agent message becomes the final answer only once the turn ends.
-    const finalId = [...this.items.values()].reverse()
-      .find((item) => item.type === 'agentMessage' && !this.ended.has(item.id) && item.text.trim() !== '')?.id;
+    const finalId = promoteLastMessage ? [...this.items.values()].reverse()
+      .find((item) => item.type === 'agentMessage' && !this.ended.has(item.id) && item.text.trim() !== '')?.id : undefined;
     for (const item of this.items.values()) {
       if (this.ended.has(item.id)) continue;
       const settled: Item = { ...item, status: item.status === 'running' ? 'completed' : item.status };

@@ -1,5 +1,5 @@
 import type { HarnessError } from '@anureo/protocol'
-import { HarnessSdkError, sdkError, type Client, type Session, type SubmitOptions } from '@anureo/sdk'
+import { HarnessSdkError, sdkError, type ApprovalMode, type Client, type Session, type SubmitOptions } from '@anureo/sdk'
 import type { z } from 'zod'
 import { prepareOutputSchema, type AgentOutputSchema } from './output-schema'
 
@@ -35,7 +35,7 @@ export interface AgentOptions<S extends z.ZodObject = z.ZodObject> {
 const LONG_OBSERVATION_TIMEOUT_MS = 0x7fffffff
 
 /** Capture session settings and prepare structured output before any asynchronous work. */
-export function prepareAgentCall(options: AgentOptions) {
+export function prepareAgentCall(options: AgentOptions, approvalMode?: ApprovalMode) {
   const { client, cwd, model, instructions, permissionMode, schema, outputFallback, wait } = options
   const timeouts = wait && { associationMs: wait.associationMs, resultMs: wait.resultMs }
   for (const timeout of [timeouts?.associationMs, timeouts?.resultMs]) {
@@ -44,7 +44,7 @@ export function prepareAgentCall(options: AgentOptions) {
     }
   }
   return {
-    client, cwd, model, instructions, permissionMode, outputFallback,
+    client, cwd, model, instructions, permissionMode, approvalMode, outputFallback,
     wait: timeouts,
     output: schema === undefined ? undefined : prepareOutputSchema(schema),
   }
@@ -58,7 +58,7 @@ export type PreparedAgentCall = ReturnType<typeof prepareAgentCall>
  * completed or dropped outcome or throwing an execution or release failure.
  */
 export async function executeAgent(prompt: string, call: PreparedAgentCall): Promise<SettledAgentOutcome> {
-  const { output, outputFallback, wait } = call
+  const { output, outputFallback, wait, approvalMode } = call
   const opening = openAgentSession(call)
   let session: Session
   try {
@@ -67,7 +67,7 @@ export async function executeAgent(prompt: string, call: PreparedAgentCall): Pro
     if (isStartupBlockException(cause)) return { status: 'dropped', error: summarizeAgentError(cause) }
     throw cause
   }
-  const outcome = await observeAgentTurn({ session, prompt, output, outputFallback, wait })
+  const outcome = await observeAgentTurn({ session, prompt, output, outputFallback, wait, approvalMode })
   const cleanupErrors = await releaseAgentSession(session)
   return settleAgentOutcome(outcome, cleanupErrors)
 }
@@ -93,6 +93,7 @@ interface AgentTurnRequest {
   output: AgentOutputSchema | undefined
   outputFallback: AgentOptions['outputFallback']
   wait: AgentOptions['wait']
+  approvalMode: ApprovalMode | undefined
 }
 
 /** Request a fresh session and give executeAgent ownership when it attaches. */
@@ -115,7 +116,9 @@ async function observeAgentTurn(request: AgentTurnRequest): Promise<AgentOutcome
   const { session, output, wait } = request
   try {
     const submission = agentSubmission(request)
-    const turn = await session.submit(submission, { timeoutMs: wait?.associationMs ?? LONG_OBSERVATION_TIMEOUT_MS })
+    const { approvalMode } = request
+    const turn = await session.submit({ ...submission, ...(approvalMode !== undefined && { approvalMode }) },
+      { timeoutMs: wait?.associationMs ?? LONG_OBSERVATION_TIMEOUT_MS })
     const result = await turn.result({ timeoutMs: wait?.resultMs ?? LONG_OBSERVATION_TIMEOUT_MS })
     if (result.status === 'completed') {
       return { status: 'completed', value: output ? await output.parse(result.text) : result.text }

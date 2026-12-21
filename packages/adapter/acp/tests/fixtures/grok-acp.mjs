@@ -11,6 +11,7 @@ const noAuthMethods = flag('--no-auth-methods');
 const vendorRequest = flag('--vendor-request');
 const lateChunk = flag('--late-chunk');
 const modelConfig = flag('--model-config');
+const outputVersion = process.argv.find(arg => arg.startsWith('--output-version='))?.split('=')[1];
 // Replay the initialize result captured from a real `grok agent stdio` (2.0.15, no credentials, paths scrubbed).
 const realInitialize = flag('--real-initialize')
   ? JSON.parse(readFileSync(new URL('./grok-initialize.json', import.meta.url), 'utf8')) : undefined;
@@ -23,6 +24,7 @@ const request = createRequester(send, pendingAgentRequests, () => ++nextId);
 let authenticated = noAuthMethods || !!realInitialize;
 let authParams;
 let sessionMeta;
+let hasOutputBridge;
 let currentModel = 'adjustable';
 
 function configOptions() {
@@ -51,6 +53,7 @@ async function handle(frame) {
         protocolVersion: 1,
         agentInfo: { name: 'grok-build', version: '1.0.0-fixture' },
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, mcpCapabilities: { http: true } },
+        ...(outputVersion !== undefined ? { _meta: { agentVersion: outputVersion } } : {}),
         authMethods: noAuthMethods ? [] : [
           { id: 'browser_login', name: 'Browser login' },
           { id: 'xai.api_key', name: 'xAI API key' },
@@ -68,6 +71,7 @@ async function handle(frame) {
     case 'session/load':
       if (!authenticated) { send({ id: frame.id, error: { code: -32000, message: 'Authentication required' } }); return; }
       sessionMeta = params._meta;
+      hasOutputBridge = params.mcpServers.length > 0;
       respond(frame, { sessionId: params.sessionId ?? `grok-${++nextId}`, ...(modelConfig ? { configOptions: configOptions() } : {}) });
       return;
     case 'session/set_config_option':
@@ -95,6 +99,7 @@ function chunk(sessionId, text) {
 }
 
 async function prompt(frame, params) {
+  if (outputVersion !== undefined) return structuredPrompt(frame, params);
   // Vendor notifications are noise the adapter must tolerate.
   send({ method: 'x.ai/fs_notify', params: { path: '/tmp/x' } });
   send({ method: 'x.ai/session_notification', params: { sessionId: params.sessionId, kind: 'retry' } });
@@ -109,4 +114,28 @@ async function prompt(frame, params) {
   }
   if (lateChunk) setTimeout(() => chunk(params.sessionId, ' late'), 20);
   respond(frame, { stopReason: 'end_turn' });
+}
+
+function structuredPrompt(frame, params) {
+  const scenario = params.prompt[0]?.text;
+  const schema = params._meta?.outputSchema;
+  if (scenario === 'plain' && schema === undefined) {
+    chunk(params.sessionId, 'Plain reply');
+    return respond(frame, { stopReason: 'end_turn' });
+  }
+  if (schema === undefined || hasOutputBridge) {
+    return send({ id: frame.id, error: { code: -32602, message: 'Expected schema metadata and a session without an output bridge' } });
+  }
+  if (scenario === 'hosted') {
+    return send({ id: frame.id, error: { code: -32602, message: 'Invalid params', data: { failure: 'hosted_json_schema' } } });
+  }
+  chunk(params.sessionId, 'Streamed commentary');
+  if (scenario === 'cancelled') return respond(frame, { stopReason: 'cancelled' });
+  if (scenario === 'missing') return respond(frame, { stopReason: 'end_turn' });
+  const result = schema.type === 'null' ? null : schema.properties?.label ? { label: 'resumed' } : { sum: 42 };
+  const meta = {
+    structuredOutput: scenario === 'schema-mismatch' ? { sum: '42' } : result,
+    ...(scenario === 'native-error' ? { structuredOutputError: 'Grok could not produce a valid result' } : {}),
+  };
+  return respond(frame, { stopReason: 'end_turn', _meta: meta });
 }

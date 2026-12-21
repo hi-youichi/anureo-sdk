@@ -31,7 +31,10 @@ function _metaFor(vendor: JsonObject | undefined, own: JsonObject | undefined): 
  * Direct adapter users must initialize before opening and await disposal even after setup failure. */
 export class AcpAdapter implements HarnessAdapter {
   /** Construct the adapter without I/O; initialize acquires the transport and negotiates capabilities. */
-  constructor(readonly options: AcpAdapterOptions) {}
+  constructor(
+    readonly options: AcpAdapterOptions,
+    private readonly supportsPromptOutput?: (info: acp.InitializeResponse) => boolean,
+  ) {}
   /** OutputSession.open queries this after negotiation to select a locally reachable MCP output bridge.
    * Injected transports cannot attest reachability and return undefined. */
   outputBridgeTransport(): 'http' | 'stdio' | undefined {
@@ -260,7 +263,9 @@ export class AcpAdapter implements HarnessAdapter {
    * capture before dispatch so updates received before the reply reach the correct backend. */
   private prepareSessionOpen(params: SessionOpenParams, session: AcpBackendSession): { method: string; params: unknown } {
     if (this.sessions.has(params.binding.sessionId)) throw new HarnessSdkError('SESSION_ALREADY_OPEN');
-    if (params.instructions && !this.extension.instructions) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'ACP peer did not negotiate instructions');
+    if (params.instructions && !this.extension.instructions) {
+      throw new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'ACP peer did not negotiate instructions', false, false, { capability: 'session.instructions' });
+    }
     const common = {
       cwd: params.cwd,
       mcpServers: mcp(params.mcpServers),
@@ -552,10 +557,15 @@ export class AcpAdapter implements HarnessAdapter {
   private configureCapabilities(): void {
     this.extension = extensions(this.info);
     const native = this.nativeCapabilities;
+    // Prompt-response metadata carries the result on the standard ACP lane only.
+    const outputSchema = !this.extension.nativeLifecycle && this.info && this.supportsPromptOutput?.(this.info);
     this.capabilities = {
       session: { resume: native.loadSession === true || native.sessionCapabilities?.resume != null, fork: this.extension.fork, revert: this.extension.revert, history: !!this.extension.methods.history },
       input: { delivery: ['native'], interrupt: { targets: ['session'], reportsPendingInputs: false } },
-      turn: { inputModalities: ['text', ...(native.promptCapabilities?.image ? ['image' as const] : []), ...(native.promptCapabilities?.embeddedContext ? ['file' as const] : [])] },
+      turn: {
+        inputModalities: ['text', ...(native.promptCapabilities?.image ? ['image' as const] : []), ...(native.promptCapabilities?.embeddedContext ? ['file' as const] : [])],
+        ...(outputSchema ? { outputSchema: true } : {}),
+      },
       interactions: ['approval', 'elicitation', ...(this.extension.userInput ? ['userInput' as const] : []), ...(this.extension.dynamicTool ? ['dynamicTool' as const] : [])],
       goal: { actions: (['set', 'clear'] as const).filter(action => goalAvailable(this.extension, action)) },
       compact: !!this.extension.methods.compact, review: !this.extension.nativeLifecycle && !!this.extension.methods.review, subagents: { events: this.extension.subagents ? 'nested' : 'none' },
@@ -880,6 +890,7 @@ export class AcpBackendSession implements BackendSession {
   private async submitInput(start: AhpRequestMap['input/submit']): Promise<AhpResultMap['input/submit']> {
     if (this.closed) throw new HarnessSdkError('SESSION_CLOSED');
     if (start.delivery !== 'native') throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    if (start.outputSchema !== undefined && !this.capabilities.turn?.outputSchema) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     return this.adapter.extension.nativeLifecycle ? this.submitCorrelatedInput(start) : this.submitStandardInput(start);
   }
   /** Return the peer's validated acceptance; v2 lifecycle notifications independently bind and complete turns. */
@@ -895,20 +906,36 @@ export class AcpBackendSession implements BackendSession {
   private async submitStandardInput(start: AhpRequestMap['input/submit']): Promise<AhpResultMap['input/submit']> {
     // Standard ACP has no per-execution correlation. It can safely expose only
     // one outstanding prompt; this is a backend-specific evidence limitation.
+    const { outputSchema } = start;
+    if (typeof outputSchema === 'boolean') throw new HarnessSdkError('INVALID_PARAMS', 'Native ACP outputSchema must be a JSON object');
+    const ahp = Object.keys(this.adapter.extension.methods).length > 0;
     const turnId = this.beginStandardSubmission(start.submissionId);
     try {
-      const completed = await this.adapter.agent.request('session/prompt', { sessionId: this.nativeId, prompt: input(start.input),
-        ...(Object.keys(this.adapter.extension.methods).length ? { _meta: { ahp: { version: 1, turnId } } } : {}) });
-      await this.ensureStandardStarted(); await this.mapper.complete();
+      const completed = await this.adapter.agent.request('session/prompt', {
+        sessionId: this.nativeId, prompt: input(start.input),
+        ...(ahp || outputSchema !== undefined ? { _meta: {
+          ...(ahp ? { ahp: { version: 1, turnId } } : {}),
+          ...(outputSchema !== undefined ? { outputSchema } : {}),
+        } } : {}),
+      });
+      await this.ensureStandardStarted();
+      await this.mapper.complete({ promoteLastMessage: outputSchema === undefined });
       const outcome = stopOutcome(completed.stopReason);
       if (outcome.notice) await this.sink.emit({ type: 'notice', payload: { severity: 'warning', code: outcome.notice.code, message: outcome.notice.message } }, { turnId });
+      const outputError = outputSchema !== undefined && outcome.status === 'completed'
+        ? await this.publishPromptOutput(turnId, record(completed._meta)) : undefined;
       // A result observer can immediately submit again after terminal publication.
       // Release native admission first, and never let this prompt's finally clear its successor.
       this.releaseStandardTurn(turnId);
-      await this.sink.emit({ type: 'turn/completed', payload: { turnId, status: outcome.status } });
+      await this.sink.emit({ type: 'turn/completed', payload: outputError
+        ? { turnId, status: 'failed', error: { code: outputError, message: outputError, retryable: false, outcomeUnknown: false } }
+        : { turnId, status: outcome.status } });
       return { submissionId: start.submissionId, accepted: true, disposition: 'started', turnId };
     } catch (cause) {
-      const error = errorFromNative(cause, 'ACP_INPUT_REJECTED');
+      const error = outputSchema !== undefined && cause instanceof acp.RequestError && cause.code === -32602
+        && record(cause.data).failure === 'hosted_json_schema'
+        ? new HarnessSdkError('CAPABILITY_UNSUPPORTED', 'Cursor-managed inference does not support native JSON Schema output')
+        : errorFromNative(cause, 'ACP_INPUT_REJECTED');
       if (this.activeTurn === turnId && this.standardTurnStarted) {
         if (error.outcomeUnknown) await this.sink.fail(error);
         else {
@@ -918,6 +945,16 @@ export class AcpBackendSession implements BackendSession {
       }
       throw error;
     } finally { this.releaseStandardTurn(turnId); }
+  }
+  /** Submit one final item for the SDK's output validation before publishing the terminal event. */
+  private async publishPromptOutput(turnId: string, meta: Record<string, unknown>): Promise<string | undefined> {
+    if (Object.hasOwn(meta, 'structuredOutputError')) return 'STRUCTURED_OUTPUT_INVALID';
+    const text = JSON.stringify(meta.structuredOutput);
+    if (text === undefined) return 'STRUCTURED_OUTPUT_MISSING';
+    await this.sink.emit({ type: 'item/completed', payload: { item: {
+      id: `structured-output:${turnId}`, type: 'agentMessage', phase: 'final', status: 'completed', text,
+    } } }, { turnId });
+    return undefined;
   }
   /** Route goal/set and goal/clear to the AHP extension method when the peer advertised one, otherwise to the
    * provider-neutral control method. Neutral snapshots also arrive as session_info_update `_meta.goal`. */

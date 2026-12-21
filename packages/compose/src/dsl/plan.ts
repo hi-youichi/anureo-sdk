@@ -1,4 +1,5 @@
 import type { JsonSchema } from '@anureo/protocol'
+import type { ApprovalMode } from '@anureo/sdk'
 import type { JsonValue } from '../persistence/json'
 import type { Diagnostic, SourceSpan } from './ast'
 import { isIdentifier } from './ast'
@@ -7,8 +8,17 @@ export type { Diagnostic, SourceSpan }
 export type { JsonValue }
 export type TypeId = `${string}@${number}`
 export type ActionId = `${string}@${number}`
-export type ActionKind = 'code' | 'agent'
+export type ActionKind = 'code' | 'agent' | 'llm'
 export type PortValues = Readonly<Record<string, JsonValue>>
+export const approvalModes = ['manual', 'auto', 'bypass'] as const satisfies readonly ApprovalMode[]
+
+export interface AgentExecution {
+  readonly harness?: string
+  readonly model?: string
+  readonly baseUrl?: string
+  readonly apiKeyRef?: string
+  readonly approvalMode?: ApprovalMode
+}
 
 export interface PortRef {
   readonly node: string
@@ -48,6 +58,10 @@ export interface WorkflowPlan {
     readonly action: ActionId
     readonly inputs: readonly InputPort[]
     readonly outputs: readonly OutputPort[]
+    /** Present when an agent or LLM node is defined in workflow source. */
+    readonly definition?: { readonly prompt: string }
+    /** Bound through the plan using `using.<name>` targets, outside the node's data ports. */
+    readonly using?: readonly (InputPort & { readonly id: keyof AgentExecution })[]
     readonly span: SourceSpan
   }[]
   readonly edges: readonly { readonly from: PortRef; readonly to: PortRef; readonly span: SourceSpan }[]

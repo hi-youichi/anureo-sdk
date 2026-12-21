@@ -1,5 +1,7 @@
 // Adapts CLI input/output and owns the run lifecycle; it must not interpret harness policy or event payloads.
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
 import { version } from '../package.json'
@@ -7,6 +9,7 @@ import { runTurn, BACKEND_HARNESSES, SANDBOX_VALUES, supportsSandbox, type RunOp
 
 /** Usage printed by runCli; kept in one place so help and validation stay aligned. */
 const help = `Usage: anureo [options] [prompt]     # prompt omitted or "-" reads stdin
+       anureo workflow run <file> [options]
 
 Run one agent turn and print the unified AHP event stream (JSONL) to stdout.
 
@@ -33,6 +36,26 @@ Exit codes: 0 completed or interrupted, 2 failed or startup error.
 stdout is always pure JSONL (stream) or one JSON object (result).
 `
 
+const workflowHelp = `Usage: anureo workflow run <file> --harness <name> [options]
+
+Run a .workflow file directly inside the workspace .anureo/compose directory.
+
+Options:
+  --harness <name>       ${BACKEND_HARNESSES.join(' | ')}
+  --command <exe>        Backend executable override; required for acp
+  --args <json>          Extra backend args as a JSON array of strings
+  -C, --cd <dir>         Workspace directory (default: cwd)
+  --model <name>         Model override, passed through to the harness
+  --sandbox <mode>       read-only | workspace | full (codex or claude)
+  --input <file|->       Read a JSON object from a file or stdin (default: {})
+  --llm-chat-base-url <url>  Allow direct LLM steps to use Chat Completions at this base URL
+  --output <mode>        result (default) | stream (JSONL events)
+  --verbose             CLI diagnostics on stderr
+  -h, --help            Show help
+
+Exit codes: 0 completed, 2 failed, 130 interrupted.
+`
+
 /** Overrides for runCli callers; omitted fields use process stdio and cwd. */
 export interface CliDependencies {
   stdout?: (text: string) => void
@@ -57,7 +80,44 @@ export async function runCli(args: string[], dependencies: CliDependencies = {})
     return 2
   }
   if (parsed.kind === 'help') { out(help); return 0 }
+  if (parsed.kind === 'workflow-help') { out(workflowHelp); return 0 }
   if (parsed.kind === 'version') { out(`${version}\n`); return 0 }
+
+  const runOptions = {
+    harness: parsed.harness,
+    command: parsed.command,
+    harnessArgs: parsed.harnessArgs,
+    cwd: resolve(dependencies.cwd ?? process.cwd(), parsed.cd ?? '.'),
+    homeDirectory: dependencies.homeDirectory,
+    model: parsed.model,
+    resume: parsed.resume,
+    sandbox: parsed.sandbox,
+    output: parsed.output,
+    reviewProfile: parsed.reviewProfile,
+    reviewFeedback: parsed.reviewFeedback,
+    verbose: parsed.verbose,
+  }
+  if (parsed.workflow) {
+    const controller = new AbortController()
+    const { signal } = controller
+    const interrupt = () => controller.abort()
+    process.on('SIGINT', interrupt)
+    try {
+      const { path, inputPath, llmChatBaseUrl } = parsed.workflow
+      let input = '{}'
+      if (inputPath === '-') input = await readStdin(signal)
+      else if (inputPath !== undefined) input = await readFile(resolve(runOptions.cwd, inputPath), { encoding: 'utf8', signal })
+      const { prepareWorkflowFile } = await import('./workflow-file')
+      const workflow = await prepareWorkflowFile(runOptions.cwd, path, input, signal, llmChatBaseUrl)
+      return await runTurn({ ...runOptions, workflow }, { out, err })
+    } catch (cause) {
+      if (signal.aborted) return 130
+      err(`anureo: ${(cause as Error).message}\n`)
+      return 2
+    } finally {
+      EventEmitter.prototype.removeListener.call(process, 'SIGINT', interrupt)
+    }
+  }
 
   let prompt = dependencies.prompt ?? parsed.prompt
   if (parsed.compose?.kind === 'resume') {
@@ -94,22 +154,7 @@ export async function runCli(args: string[], dependencies: CliDependencies = {})
     }
   }
 
-  return runTurn({
-    harness: parsed.harness,
-    command: parsed.command,
-    harnessArgs: parsed.harnessArgs,
-    cwd: resolve(dependencies.cwd ?? process.cwd(), parsed.cd ?? '.'),
-    homeDirectory: dependencies.homeDirectory,
-    model: parsed.model,
-    resume: parsed.resume,
-    sandbox: parsed.sandbox,
-    outputSchema,
-    output: parsed.output,
-    reviewProfile: parsed.reviewProfile,
-    reviewFeedback: parsed.reviewFeedback,
-    verbose: parsed.verbose,
-    prompt: prompt as string,
-  }, { out, err })
+  return runTurn({ ...runOptions, outputSchema, prompt }, { out, err })
 }
 
 /** Validated parse outcome; help/version bypass run-only validation. */
@@ -119,12 +164,17 @@ type ComposeCommand =
   | { kind: 'resume'; flag: '--resume-workflow'; id: string }
 
 type Parsed =
-  | { kind: 'help' } | { kind: 'version' }
-  | { kind: 'run'; harness: RunOptions['harness']; command?: string; harnessArgs?: string[]; cd?: string; model?: string; resume?: string; sandbox?: Sandbox; schemaPath?: string; output: OutputMode; reviewProfile: boolean; reviewFeedback?: string; verbose: boolean; compose?: ComposeCommand; prompt?: string }
+  | { kind: 'help' } | { kind: 'workflow-help' } | { kind: 'version' }
+  | { kind: 'run'; harness: RunOptions['harness']; command?: string; harnessArgs?: string[]; cd?: string; model?: string; resume?: string; sandbox?: Sandbox; schemaPath?: string; output: OutputMode; reviewProfile: boolean; reviewFeedback?: string; verbose: boolean; compose?: ComposeCommand; prompt?: string; workflow?: { path: string; inputPath?: string; llmChatBaseUrl?: string } }
 
 function parseInput(args: string[]): Parsed {
+  const workflowRun = args[0] === 'workflow'
+  if (workflowRun) {
+    if (args.length === 1 || args[1] === '-h' || args[1] === '--help') return { kind: 'workflow-help' }
+    if (args[1] !== 'run') throw new Error('expected anureo workflow run <file>')
+  }
   const { values, positionals } = parseArgs({
-    args, strict: true, allowPositionals: true,
+    args: workflowRun ? args.slice(2) : args, strict: true, allowPositionals: true,
     options: {
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'V' },
@@ -136,6 +186,8 @@ function parseInput(args: string[]): Parsed {
       resume: { type: 'string' },
       sandbox: { type: 'string' },
       schema: { type: 'string' },
+      input: { type: 'string' },
+      'llm-chat-base-url': { type: 'string' },
       output: { type: 'string' },
       compose: { type: 'string' },
       'resume-compose': { type: 'string' },
@@ -146,9 +198,18 @@ function parseInput(args: string[]): Parsed {
       verbose: { type: 'boolean' },
     },
   })
-  if (values.help) return { kind: 'help' }
+  if (values.help) return { kind: workflowRun ? 'workflow-help' : 'help' }
   if (values.version) return { kind: 'version' }
-  if (positionals.length > 1) throw new Error('expected at most one prompt argument')
+  if (workflowRun) {
+    if (positionals.length !== 1) throw new Error('workflow run requires one .workflow file')
+    for (const flag of ['resume', 'schema', 'compose', 'resume-compose', 'workflow', 'resume-workflow', 'review-profile', 'review-feedback'] as const) {
+      if (values[flag] !== undefined) throw new Error(`--${flag} is not supported by workflow run`)
+    }
+  } else {
+    if (values.input !== undefined) throw new Error('--input requires workflow run')
+    if (values['llm-chat-base-url'] !== undefined) throw new Error('--llm-chat-base-url requires workflow run')
+    if (positionals.length > 1) throw new Error('expected at most one prompt argument')
+  }
   const name = values.harness
   if (!name) {
     throw new Error(`--harness is required: one of ${BACKEND_HARNESSES.join(' | ')} | swarm | swarm:<name>`)
@@ -159,7 +220,7 @@ function parseInput(args: string[]): Parsed {
   if (!backend) {
     throw new Error(`unknown harness "${name}"; backend names: ${BACKEND_HARNESSES.join(' | ')}`)
   }
-  const harness: RunOptions['harness'] = isSwarm ? { name: 'swarm', backend } : { name: backend }
+  const harness: RunOptions['harness'] = isSwarm || workflowRun ? { name: 'swarm', backend } : { name: backend }
   const reviewFeedback = values['review-feedback']
   const reviewProfile = values['review-profile'] === true || reviewFeedback !== undefined
   if (reviewProfile && !isSwarm) throw new Error('profile review requires a swarm harness')
@@ -202,7 +263,7 @@ function parseInput(args: string[]): Parsed {
     }
     sandbox = values.sandbox as Sandbox
   }
-  let output: OutputMode = 'stream'
+  let output: OutputMode = workflowRun ? 'result' : 'stream'
   if (values.output !== undefined) {
     if (values.output !== 'stream' && values.output !== 'result') throw new Error('--output must be "stream" or "result"')
     output = values.output
@@ -211,18 +272,31 @@ function parseInput(args: string[]): Parsed {
     kind: 'run', harness, command: values.command, harnessArgs, cd: values.cd, model: values.model,
     resume: values.resume, sandbox, schemaPath: values.schema, output, reviewProfile, reviewFeedback,
     verbose: values.verbose ?? false, compose,
-    prompt: positionals[0],
+    ...(workflowRun ? { workflow: { path: positionals[0], inputPath: values.input, llmChatBaseUrl: values['llm-chat-base-url'] } } : { prompt: positionals[0] }),
   }
 }
 
 /** Read piped stdin to completion; returns '' when stdin is a TTY. */
-function readStdin(): Promise<string> {
-  if (process.stdin.isTTY) return Promise.resolve('')
+function readStdin(signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const input = process.stdin
+  if (input.isTTY || input.readableEnded) return Promise.resolve('')
   return new Promise((resolveRead, rejectRead) => {
     let text = ''
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (chunk: string) => { text += chunk })
-    process.stdin.on('end', () => resolveRead(text))
-    process.stdin.on('error', rejectRead)
+    const onData = (chunk: string) => { text += chunk }
+    const onEnd = () => { cleanup(); resolveRead(text) }
+    const onError = (error: unknown) => { cleanup(); rejectRead(error) }
+    const onAbort = () => { input.pause(); onError(signal?.reason) }
+    function cleanup() {
+      input.off('data', onData)
+      input.off('end', onEnd)
+      input.off('error', onError)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    input.setEncoding('utf8')
+    input.on('data', onData)
+    input.once('end', onEnd)
+    input.once('error', onError)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }

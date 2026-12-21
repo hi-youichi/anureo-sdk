@@ -118,11 +118,12 @@ test('pins reviewed DSL files and persists live steps, the matching Bee, and the
   }
 }, 15_000)
 
-test('the main agent authors and runs an inline workflow through its Swarm tools', async () => {
+test('an inline workflow carries a long document and returns its full result through Swarm tools and events', async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'anureo-host-authored-dsl-'))
-  const source = `workflow briefing(path: Path): Text {
+  const source = `node extract(context: Text) -> (text: Text) = agent { prompt: "Extract facts" }
+workflow briefing(path: Path): Text {
   step read = code readText(path: path)
-  step facts = agent respond(task: "Extract facts")
+  step facts = agent extract
   step gaps = agent respond(task: "Identify gaps")
   step merge = code joinText
   step summary = agent respond(task: "Combine the results")
@@ -134,6 +135,8 @@ test('the main agent authors and runs an inline workflow through its Swarm tools
   return summary.text
 }`
   const userRequest = 'Design and run a workflow to extract facts and gaps from brief.md, then combine the results.'
+  const brief = `Project brief ${'資料'.repeat(34 * 1024)}`
+  const summary = `Facts and gaps combined.\n${'結論'.repeat(4 * 1024)}`
   let tools: Extract<McpServer, { type: 'http' }> | undefined
   let mainInstructions = ''
   let requests = 0
@@ -180,7 +183,7 @@ test('the main agent authors and runs an inline workflow through its Swarm tools
               expect(mainInstructions).toContain('compose_dsl_validate')
               const catalog = await call('compose_dsl_catalog')
               expect(catalog.catalog.actions.map((action: { id: string }) => action.id)).toContain('respond@1')
-              expect(await call('compose_dsl_validate', { source: source.replace('code readText', 'code unknown') })).toMatchObject({ ok: false, diagnostics: [{ line: 2 }] })
+              expect(await call('compose_dsl_validate', { source: source.replace('code readText', 'code unknown') })).toMatchObject({ ok: false, diagnostics: [{ line: 3 }] })
               expect(await call('compose_dsl_validate', { source })).toMatchObject({ ok: true, graph: { id: 'briefing' }, inputs: [{ id: 'path', required: true }] })
               expect(agentInputs).toHaveLength(0)
               const launch = { source, args: { path: 'brief.md' }, operationKey: catalog.operationScope + ':briefing' }
@@ -189,11 +192,11 @@ test('the main agent authors and runs an inline workflow through its Swarm tools
               expect(retry.runId).toBe(first.runId)
               await expect(call('compose_dsl_run', { ...launch, args: { path: 'another.md' } })).rejects.toThrow('SWARM_OPERATION_CONFLICT')
               const status = await call('compose_status', { runId: first.runId, timeoutMs: 5000 })
-              expect(status).toMatchObject({ status: 'completed', workflow: { result: 'Facts and gaps combined.' } })
+              expect(status).toMatchObject({ status: 'completed', workflow: { result: summary } })
               text = status.workflow.result
             } else {
               agentInputs.push(prompt)
-              const answer = prompt.includes('Extract facts') ? 'Extracted facts.' : prompt.includes('Identify gaps') ? 'Identified gaps.' : 'Facts and gaps combined.'
+              const answer = prompt.includes('Extract facts') ? 'Extracted facts.' : prompt.includes('Identify gaps') ? 'Identified gaps.' : summary
               text = JSON.stringify({ text: answer })
             }
             await sink.emit({ type: 'item/completed', payload: { item: { id: 'answer', type: 'agentMessage', phase: 'final', text } } }, { turnId })
@@ -212,7 +215,7 @@ test('the main agent authors and runs an inline workflow through its Swarm tools
     },
   }
   try {
-    await writeFile(path.join(cwd, 'brief.md'), 'Project brief')
+    await writeFile(path.join(cwd, 'brief.md'), brief)
     await host.request(connection, 'hx.initialize', { protocolVersions: [1], clientInfo: { name: 'test', version: '1' } })
     const { sessionId } = await host.request(connection, 'hx.session.create', {
       projectId: 'project', runtimeConfigId: 'fake', executionMode: 'swarm', idempotencyKey: 'create',
@@ -224,15 +227,15 @@ test('the main agent authors and runs an inline workflow through its Swarm tools
     })
     await finished.promise
     expect(agentInputs).toHaveLength(3)
-    expect(agentInputs.filter(prompt => prompt.includes('Project brief'))).toHaveLength(2)
+    expect(agentInputs.filter(prompt => prompt.includes(brief))).toHaveLength(2)
     expect(agentInputs.find(prompt => prompt.includes('Combine the results'))).toContain('Extracted facts.')
     expect(agentInputs.find(prompt => prompt.includes('Combine the results'))).toContain('Identified gaps.')
     const { events } = await host.request(connection, 'hx.events.read', { sessionId: sessionId!, afterSeq: 0 })
     const items = events.flatMap(({ event }) => event.type === 'item/completed' ? [event.payload.item] : [])
     const cards = items.filter(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
     expect(cards).toHaveLength(1)
-    expect(cards[0]).toMatchObject({ extensions: { swarm: { compose: { workflow: { source, result: 'Facts and gaps combined.' } } } } })
-    expect(items).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: 'Facts and gaps combined.' }))
+    expect(cards[0]).toMatchObject({ extensions: { swarm: { compose: { workflow: { source, result: summary } } } } })
+    expect(items).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: summary }))
   } finally {
     await host.close()
     await rm(cwd, { recursive: true, force: true })
@@ -274,6 +277,100 @@ test('a profile input binds the node client to a fixed Bee', async () => {
   expect(authoring.compile(source.replace('"project/tester"', '"Not A Bee"')).ok).toBe(false)
   expect(authoring.catalog.types.map(type => type.id)).toContain('BeeProfile@1')
 })
+
+test('DSL-defined and registered agents use the selected runtime and keep named outputs', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'anureo-host-dsl-harness-'))
+  const directory = path.join(cwd, '.anureo', 'compose')
+  const store = new HarnessStore(':memory:')
+  const connection: HostConnection = { id: 'workflow-harness', principal: () => ({ userId: 'editor', mode: 'on' }), send() {} }
+  const members: Array<{ harness: string; model?: string; permissionMode?: unknown }> = []
+  const prompts: string[] = []
+  const runtime = (id: string, adapterId: string) => ({
+    id, adapterId,
+    create: () => createClient({
+      identity: { adapterId, runtimeConfigId: id },
+      adapter: createScriptedAdapter({
+        async onOpen(params) {
+          if (params.mcpServers?.some(server => server.name === 'anureo-swarm-member')) {
+            members.push({ harness: id, model: params.model, permissionMode: params.config?.permissionMode })
+          }
+        },
+        async execute(request, sink) {
+          if (request.method !== 'input/submit') return
+          const turnId = randomUUID()
+          const prompt = request.params.input.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+          prompts.push(prompt)
+          const result = prompt.includes('Summarize and retain source') ? { summary: `summary from ${id}`, text: id } : { text: id }
+          await sink.emit({ type: 'turn/started', payload: { turnId } })
+          await sink.emit({ type: 'item/completed', payload: {
+            item: { id: 'answer', type: 'agentMessage', phase: 'final', text: JSON.stringify(result) },
+          } }, { turnId })
+          await sink.emit({ type: 'turn/completed', payload: { turnId, status: 'completed' } })
+          return { submissionId: request.params.submissionId, accepted: true, disposition: 'started', turnId }
+        },
+      }),
+    }),
+  })
+  const host = new HarnessHost({
+    store, projectRoot: () => cwd, can: () => true, enableWorkflowDsl: true,
+    runtimes: [runtime('codex-native', 'codex'), runtime('claude-native', 'claude')],
+  })
+  const workflow = `node summarize(task: Text) -> (summary: Text, text: Text) = agent {
+  prompt: "Summarize and retain source"
+}
+workflow select(target: Harness, picked: Model): Text {
+  step first = agent summarize(task: "Start") using { harness: target model: picked }
+  step second = agent respond(model: "codex-model")
+  step third = agent respond using { harness: "claude-native" }
+  first.summary -> second.task
+  second.text -> third.task
+  return third.text
+}`
+  try {
+    await mkdir(directory, { recursive: true })
+    await writeFile(path.join(directory, 'select.workflow'), workflow)
+    await host.request(connection, 'hx.initialize', { protocolVersions: [1], clientInfo: { name: 'test', version: '1' } })
+    const { sessionId } = await host.request(connection, 'hx.session.create', {
+      projectId: 'project', runtimeConfigId: 'codex-native', model: 'main-model', config: { permissionMode: 'read-only' },
+      executionMode: 'swarm', idempotencyKey: 'create',
+    })
+    const preview = await host.request(connection, 'hx.compose.dsl.inspect', { sessionId: sessionId!, file: 'select.workflow' })
+    if (preview.kind !== 'workflow') throw new Error(JSON.stringify(preview))
+    const launch = async (target: string) => {
+      const { turnId } = await host.request(connection, 'hx.turn.start', {
+        sessionId: sessionId!, expectedRevision: store.session(sessionId!).revision, idempotencyKey: target,
+        input: [{ type: 'text', text: '/compose dsl ' + JSON.stringify({ file: 'select.workflow', revision: preview.revision, args: { target, picked: 'provider/model' } }) }],
+      })
+      const deadline = Date.now() + 8000
+      do {
+        const page = await host.request(connection, 'hx.events.read', { sessionId: sessionId!, afterSeq: 0 })
+        const events = page.events.filter(event => event.turnId === turnId).map(event => event.event)
+        if (events.some(event => event.type === 'turn/completed')) {
+          return events.flatMap(event => event.type === 'item/completed' ? [event.payload.item] : [])
+            .find(item => item.type === 'toolCall' && item.mcp?.tool === 'compose_run')
+        }
+        await Bun.sleep(10)
+      } while (Date.now() < deadline)
+      throw new Error('Workflow turn did not settle')
+    }
+    expect(await launch('claude-native')).toMatchObject({ status: 'completed', extensions: { swarm: { compose: { workflow: { result: 'claude-native' } } } } })
+    expect(members).toEqual([
+      { harness: 'claude-native', model: 'provider/model', permissionMode: 'plan' },
+      { harness: 'codex-native', model: 'codex-model', permissionMode: 'read-only' },
+      { harness: 'claude-native', model: undefined, permissionMode: 'plan' },
+    ])
+    expect(JSON.parse(prompts[0]!).task).toContain(JSON.stringify({ task: 'Start' }))
+    expect(prompts[1]).toContain('summary from claude-native')
+    expect(host.capacity('claude-native').busy).toBe(0)
+    expect(await launch('unregistered')).toMatchObject({ status: 'failed', extensions: { swarm: { compose: { workflow: {
+      snapshot: { nodes: { first: { status: 'failed', code: 'HARNESS_UNAVAILABLE' }, second: { status: 'skipped' } } },
+    } } } } })
+    expect(members).toHaveLength(3)
+  } finally {
+    await host.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 25_000)
 
 test('a workflow step runs on a project fixed Bee loaded from the workspace', async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'anureo-host-profile-dsl-'))

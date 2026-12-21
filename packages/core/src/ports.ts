@@ -1,3 +1,4 @@
+import type { ApprovalMode } from './client-options';
 import type { AhpEventPayload, AhpMethod, AhpRequestMap, AhpResultMap, Capabilities, HarnessError, InitializeParams, InitializeResult, InteractionRequested, InteractionResponse, JsonSchema, SessionBinding, SessionOpenParams } from '@anureo/protocol';
 import type { QueueLimits } from './queue';
 import type { BeforeStopEvent, BeforeToolEvent } from './client-options';
@@ -138,7 +139,7 @@ export interface BackendSession {
    * Resolve a native receipt/result or reject a safe failure with unknown-outcome metadata when
    * acceptance is uncertain; neither wrapper nor Session automatically retries native dispatch.
    */
-  execute<M extends SessionMethod>(method: M, params: AhpRequestMap[M]): Promise<AhpResultMap[M]>;
+  execute<M extends SessionMethod>(method: M, params: AhpRequestMap[M], approvalMode?: ApprovalMode): Promise<AhpResultMap[M]>;
   /** OutputSession.dispose awaits native handle release; implementations must be idempotent and reject cleanup failure without claiming execution stopped. */
   dispose(): Promise<void>;
 }

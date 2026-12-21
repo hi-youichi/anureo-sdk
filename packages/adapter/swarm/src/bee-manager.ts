@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { HarnessSdkError, sdkError, type Session, type SessionEventSink, type Turn, type TurnResult } from '@anureo/sdk'
+import { HarnessSdkError, sdkError, type Session, type SessionEventSink, type SubmitOptions, type Turn, type TurnResult } from '@anureo/sdk'
 import type { Boundary, HarnessError, JsonSchema, SessionOpenParams, SubagentItem } from '@anureo/protocol'
 import { executionError, instructionsUnsupported, releaseSession, SwarmExecution } from './execution'
 import { executionSelection, selectTemporaryModel, selectEffort, effortConfig, parseSelectionReason, type MemberBackend, type BeeExecutionSelection } from './models'
@@ -26,7 +26,7 @@ export interface ComposeCoordinator {
 }
 type Message = { messageId: string; taskId: string; attemptId: string; beeId: string; message: string; delivery: 'currentTurn' | 'nextAssignment'; state: 'queued' | 'submitted' | 'rejected' | 'unknown'; reasonCode?: string; reservedBy?: string; revisionId?: string; targetTaskId?: string; targetAttemptId?: string; runId?: string }
 type Bee = { id: string; name: string; role: string; backend: MemberBackend; requestedModel?: string; selection: BeeExecutionSelection; profile?: BeeProfile; profileSource?: BeeProfileSource; sourceFile?: string; composeInstructions?: string; memberServer?: ManagementBridgeLease; session?: Session; sessionRevision?: string; fallback?: string; busy?: string; poisoned?: boolean; closing?: boolean; forked?: PromotedBee; promoted?: PromotedBee; lastCompleted?: { boundary: Boundary; open: Parameters<MemberBackend['client']['sessions']['create']>[0] }; review?: Promise<void>; pending?: Message[] }
-type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema; workflowNodeId?: string }
+type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema; approvalMode?: SubmitOptions['approvalMode']; workflowNodeId?: string }
 type Task = { id: string; attemptId: string; beeId: string; turnId: string; phase: TaskPhase; origin: Pick<Bee, 'profile' | 'profileSource' | 'sourceFile'>; execution: SwarmExecution; selection: Immutable<BeeExecutionSelection>; state: 'running' | TurnResult['status']; result?: TurnResult; error?: HarnessError; output?: ResultDescriptor; done: Promise<void>; assignment: SwarmAssignment; compose?: ComposeTaskMeta; pin?: Immutable<AssignmentRevisionPin>; snapshot?: Immutable<TaskSnapshot>; assessment?: Immutable<AssessmentSnapshot>; assessing?: Promise<unknown>; activeTurn?: Turn; messages: Message[]; messageTail: Promise<void> }
 
 const MEMBER_TOOLS_INSTRUCTIONS = 'The anureo-swarm-member MCP server offers compose_list, compose_run, compose_status and compose_send. Use these tools when your assignment calls for a registered Compose task. Its steps appear under your assignment. compose_send targets steps of runs you started.'
@@ -228,7 +228,7 @@ export class BeeManager {
   }
 
   /** A Compose step bee: temporary by default, or an instance of a fixed profile when `spec.profile` is set. */
-  async createComposeBee(spec: { role: string; name: string; model?: string; instructions?: string; profile?: { id: string; scope?: BeeProfileScope } }): Promise<string> {
+  async createComposeBee(spec: { role: string; name: string; model?: string; instructions?: string; profile?: { id: string; scope?: BeeProfileScope } }, backend = this.backendFor(spec.role)): Promise<string> {
     if (this.closed) throw new HarnessSdkError('SWARM_TOOLS_INACTIVE')
     if (this.bees.size >= this.limits.maxBees) throw new HarnessSdkError('SWARM_BEE_LIMIT')
     if (spec.profile) {
@@ -238,7 +238,6 @@ export class BeeManager {
     if (!isBeeId(spec.role)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'role must be a lowercase slug matching ^[a-z][a-z0-9-]{0,39}$')
     if (typeof spec.name !== 'string' || !spec.name.trim() || spec.name.length > 512) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'name must be a nonempty string of at most 512 characters')
     if (spec.instructions !== undefined && (typeof spec.instructions !== 'string' || spec.instructions.length > 64000)) throw new HarnessSdkError('SWARM_INVALID_ARGUMENTS', 'instructions must be a string of at most 64000 characters')
-    const backend = this.backendFor(spec.role)
     const requestedModel = spec.model === undefined ? undefined : selectTemporaryModel(spec.model, backend)
     const bee: Bee = { id: randomUUID(), role: spec.role, name: spec.name, backend, requestedModel, composeInstructions: spec.instructions, selection: executionSelection(backend, requestedModel, false, 'Swarm Compose step') }
     this.bees.set(bee.id, bee)
@@ -266,7 +265,7 @@ export class BeeManager {
   async closeComposeBee(beeId: string, completed = false): Promise<void> {
     const bee = this.bees.get(beeId)
     if (!bee || bee.busy || bee.closing) return
-    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !bee.profile && !this.closed) {
+    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !bee.profile && !bee.backend.workflowOnly && !this.closed) {
       try {
         const record = await this.captureBee(bee)
         if (record) void this.promotion.complete(bee.backend, record).catch(cause => this.hooks.error('beePromotion', cause))
@@ -302,7 +301,7 @@ export class BeeManager {
   }
 
   private captureBee(bee: Bee): Promise<PromotedBee | undefined> {
-    if (bee.busy || bee.poisoned || bee.closing || bee.profile) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
+    if (bee.busy || bee.poisoned || bee.closing || bee.profile || bee.backend.workflowOnly) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
     bee.closing = true
     const pending = (async () => {
       try {
@@ -337,7 +336,7 @@ export class BeeManager {
     }
   }
 
-  composeDelegate(beeId: string, step: { task: string; context?: string; constraints?: string; expectedOutput?: string; outputSchema?: JsonSchema }, meta: ComposeTaskMeta): { taskId: string; outcome: Promise<{ state: Task['state']; result?: TurnResult }> } {
+  composeDelegate(beeId: string, step: { task: string; context?: string; constraints?: string; expectedOutput?: string; outputSchema?: JsonSchema; approvalMode?: SubmitOptions['approvalMode'] }, meta: ComposeTaskMeta): { taskId: string; outcome: Promise<{ state: Task['state']; result?: TurnResult }> } {
     if (this.closed || !this.accepting || !this.turnId) throw new HarnessSdkError('SWARM_COMPOSE_TURN_ENDED')
     const bee = this.bees.get(beeId)
     if (!bee) throw new HarnessSdkError('SWARM_UNKNOWN_BEE')
@@ -353,7 +352,12 @@ export class BeeManager {
       constraints: text(step.constraints) || 'Read-only. Complete the assigned step and report evidence.',
       expectedOutput: text(step.expectedOutput) || 'A plain-text report answering the step prompt.',
     }
-    const task: Task = { id: randomUUID(), attemptId: randomUUID(), beeId: bee.id, turnId: this.turnId, phase: 'accepted', origin: structuredClone({ profile: bee.profile, profileSource: bee.profileSource, sourceFile: bee.sourceFile }), execution: new SwarmExecution(), selection: snapshot(bee.selection), state: 'running', done: Promise.resolve(), assignment, compose: { ...meta, ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}) }, messages: [], messageTail: Promise.resolve() }
+    const compose = {
+      ...meta,
+      ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}),
+      ...(step.approvalMode !== undefined ? { approvalMode: step.approvalMode } : {}),
+    }
+    const task: Task = { id: randomUUID(), attemptId: randomUUID(), beeId: bee.id, turnId: this.turnId, phase: 'accepted', origin: structuredClone({ profile: bee.profile, profileSource: bee.profileSource, sourceFile: bee.sourceFile }), execution: new SwarmExecution(), selection: snapshot(bee.selection), state: 'running', done: Promise.resolve(), assignment, compose, messages: [], messageTail: Promise.resolve() }
     this.mailbox.reserve(task.id)
     try { this.tasks.add(task, 'compose') } catch (cause) { this.mailbox.rollback(task.id); throw cause }
     bee.busy = task.id
@@ -566,7 +570,12 @@ export class BeeManager {
       }
       submitted = !!bee.session && !task.execution.stopped
       task.phase = submitted ? 'starting' : 'stopping'
-      task.result = bee.session ? await task.execution.submit(bee.session, { input: [bee.fallback, JSON.stringify(assignment)].filter(Boolean).join('\n\n'), ...(task.compose?.outputSchema ? { outputSchema: task.compose.outputSchema } : {}) }, async event => {
+      const { outputSchema, approvalMode } = task.compose ?? {}
+      task.result = bee.session ? await task.execution.submit(bee.session, {
+        input: [bee.fallback, JSON.stringify(assignment)].filter(Boolean).join('\n\n'),
+        ...(outputSchema ? { outputSchema } : {}),
+        ...(approvalMode !== undefined ? { approvalMode } : {}),
+      }, async event => {
         if (event.type === 'turn/started') boundary = { turnId: event.payload.turnId, nativeTurnId: event.payload.nativeTurnId, relation: 'through' }
         await relay.accept(event)
       }, undefined, {

@@ -109,6 +109,7 @@ Grok advertises `authMethods` and refuses `session/new` until the client authent
 | `command` | Executable, default `grok` |
 | `grokHome` | Child `GROK_HOME` for credentials, sessions and config; an explicit `env.GROK_HOME` wins |
 | `authMethodId` | Pin one advertised authentication method |
+| `nativeStructuredOutput` | Enable Grok's native JSON Schema output for a schema-capable endpoint. Defaults to the MCP output bridge. |
 | `autoApprove` | Client-side allow-once policy with `ACP_PERMISSION_AUTO_ANSWERED` audit notices; default off |
 | `alwaysApprove` | Starts the agent with `--always-approve`; Grok skips approval itself and the adapter sees no requests, so there is no audit notice. Grok deny rules and hooks still apply; default off |
 | `agentArgs` | Extra agent flags inserted before `stdio` |
@@ -116,7 +117,9 @@ Grok advertises `authMethods` and refuses `session/new` until the client authent
 
 The preset sets `RUST_LOG=error` unless the host already defines it, because headless Grok logs nothing by default and the retained stderr tail would be empty. `--no-leader` gives every adapter its own agent process. The `requestTimeoutMs` default is 120,000.
 
-Only the standard ACP surface is bridged: sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options. Grok's `x.ai/*` extension methods (fork, rewind, compaction, git, worktrees) and its private question and plan-review requests are not mapped yet. The adapter answers an unknown agent request with a JSON-RPC error so the agent cannot wait on it forever, and ignores unknown `x.ai/*` notifications. Grok Build is a beta; the preset follows its documented `grok agent stdio` behavior and is exercised against a scripted double, not a live agent.
+With `nativeStructuredOutput: true`, use `session.submit({ input, outputSchema })` with a JSON Schema object. On Grok agent 2.0.15 and later 2.x versions, the preset sends the schema in that turn's prompt metadata. The SDK validates the native result and exposes its JSON in `turn.result().text` on success. Use a model endpoint that supports structured output. Cursor-managed inference rejects native schemas with `CAPABILITY_UNSUPPORTED`. The preset uses the MCP output bridge by default and for builds outside the supported range.
+
+The preset bridges ACP sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options. Grok's `x.ai/*` extension methods (fork, rewind, compaction, git, worktrees) and its private question and plan-review requests are not mapped yet. The adapter answers unknown agent requests with a JSON-RPC error and ignores unknown `x.ai/*` notifications.
 
 ## Development
 

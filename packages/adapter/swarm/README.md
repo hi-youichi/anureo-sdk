@@ -229,10 +229,10 @@ terminal run item.
 To bridge a declarative workflow, supply `loadWorkflow(file, revision, signal)`.
 The host directive `/compose dsl` accepts a JSON object with `file`, `revision`,
 and `args`. The loader verifies the requested revision and returns the graph
-and its runner. The Compose item carries that graph, node states and a bounded
+and its runner. The Compose item carries that graph, node states and the full
 result under `extensions.swarm.compose.workflow`. Bee items carry
 `extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
-turn and do not use the Compose journal. The loader's runner receives `clientForNode(nodeId, { profile })`; a host binds an agent node to a fixed Bee by passing `profile` there (the built-in `respond` and `reviewDocument` actions expose it as an optional `profile` input of type `BeeProfile`).
+turn and do not use the Compose journal. The loader's runner receives `clientForNode(nodeId, { profile, harness })`. Pass `profile` to use a fixed Bee. Pass `harness` to ask `workflowBackend` for the caller-owned Client registered under that ID. The two options are mutually exclusive. The agent can pass a model ID when it opens the node's session. The host must keep each explicitly routed client available through the lifetime of its member sessions.
 
 Set `workflowAuthoring` to let the main agent design a workflow in the current
 turn. It supplies the action catalog and compiler. The MCP tools

@@ -26,7 +26,7 @@ export interface ComposeBeeLease {
 }
 
 export interface ComposePoolHost {
-  createBee(spec: ComposeBeeSpec): Promise<string>
+  createBee(spec: ComposeBeeSpec, backend: MemberBackend): Promise<string>
   closeBee(beeId: string, completed?: boolean): Promise<void>
   /** Versioned signal touched on every bee create/close. */
   beeSlots: { current(): number; waitAfter(observed: number, timeoutMs: number, signal?: AbortSignal): Promise<'changed' | 'timeout'> }
@@ -58,13 +58,12 @@ export class ComposePool {
   constructor(private readonly host: ComposePoolHost) {}
 
   async acquire(spec: ComposeBeeSpec, poolKey: string, backend: MemberBackend, signal: AbortSignal): Promise<ComposeBeeLease> {
-    void backend
     while (!this.closed && !signal.aborted) {
       const free = this.idle.get(poolKey)
       const beeId = free?.pop()
       if (beeId) return this.lease(beeId, poolKey)
       try {
-        return this.lease(await this.host.createBee(spec), poolKey)
+        return this.lease(await this.host.createBee(spec, backend), poolKey)
       } catch (cause) {
         if (sdkError(cause).code !== 'SWARM_BEE_LIMIT') throw cause
       }

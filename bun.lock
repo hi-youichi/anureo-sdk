@@ -38,6 +38,7 @@
         "@anureo/adapter-hermes": "workspace:*",
         "@anureo/adapter-pi": "workspace:*",
         "@anureo/adapter-swarm": "workspace:*",
+        "@anureo/host": "workspace:*",
         "@anureo/protocol": "workspace:*",
         "@anureo/sdk": "workspace:*",
         "yaml": "2.9.0",

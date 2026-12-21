@@ -5,14 +5,14 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { AHP_PROTOCOL_CONTRACT, type AhpEvent, type AhpRequestMap, type Capabilities, type McpServer, type SessionOpenParams } from '@anureo/protocol'
-import { createClient, HarnessSdkError, type Client, type HarnessAdapter, type SessionEventSink, type StructuredOutputToolDefinition } from '../index'
+import { createClient, HarnessSdkError, type Client, type HarnessAdapter, type InteractionHandlers, type SessionEventSink, type StructuredOutputToolDefinition } from '../index'
 import { OutputBridgeManager } from './bridge'
 import { OUTPUT_TOOL } from './tool'
 
 const disposals: Array<() => Promise<unknown>> = []
 afterEach(async () => { await Promise.all(disposals.splice(0).map(dispose => dispose())) })
 const SCHEMA = { type: 'object', properties: { sum: { type: 'integer' } }, required: ['sum'], additionalProperties: false }
-const rawCaps: Capabilities = { turn: { outputSchema: false, inputModalities: ['text'] }, input: { delivery: ['native', 'afterTurn'], steer: { target: 'turn', atomicMatch: true }, interrupt: { targets: ['turn'], reportsPendingInputs: false } }, mcp: { http: true, stdio: true }, compact: true, interactions: ['userInput'] }
+const rawCaps: Capabilities = { turn: { outputSchema: false, inputModalities: ['text'] }, input: { delivery: ['native', 'afterTurn'], steer: { target: 'turn', atomicMatch: true }, interrupt: { targets: ['turn'], reportsPendingInputs: false } }, mcp: { http: true, stdio: true }, compact: true, interactions: ['userInput', 'approval'] }
 /**
  * MCP integration cases await a real client connected with the fixture/manager lease's configuration.
  * Connection failures reject. Successful callers must close the client in finally to release its
@@ -39,7 +39,7 @@ function contract(params: AhpRequestMap['input/submit']) {
  * Native tool tests inspect the configured definition through tool. afterEach disposes the client,
  * while each test still owns MCP clients and deferred execution gates it creates. Setup failures reject.
  */
-async function fixture(run: (params: AhpRequestMap['input/submit'], sink: SessionEventSink, config?: McpServer) => Promise<void>, mode: 'http' | 'stdio' | 'native' | 'tool' = 'http', limits?: Parameters<typeof createClient>[0]['limits']) {
+async function fixture(run: (params: AhpRequestMap['input/submit'], sink: SessionEventSink, config?: McpServer) => Promise<void>, mode: 'http' | 'stdio' | 'native' | 'tool' = 'http', limits?: Parameters<typeof createClient>[0]['limits'], interactions?: InteractionHandlers) {
   let opened!: SessionOpenParams, sink!: SessionEventSink
   let tool: StructuredOutputToolDefinition | undefined
   let n = 0, calls = 0
@@ -74,7 +74,7 @@ async function fixture(run: (params: AhpRequestMap['input/submit'], sink: Sessio
     /** withStructuredOutput.dispose awaits this fulfilled fake adapter release after session attempts. Real bridge transport cleanup stays with the wrapper. */
     async dispose() {},
   }
-  const client: Client = await createClient({ adapter, identity: { adapterId: 'fixture', runtimeConfigId: 'test' }, limits, interactions: { userInput: undefined } })
+  const client: Client = await createClient({ adapter, identity: { adapterId: 'fixture', runtimeConfigId: 'test' }, limits, interactions: { userInput: undefined, ...interactions } })
   disposals.push(() => client.dispose())
   const session = await client.sessions.create({ cwd: process.cwd() })
   return { client, session,
@@ -118,6 +118,55 @@ for (const transport of ['http', 'stdio'] as const) test(`${transport} discovers
   expect(result.items.filter(item => item.type === 'agentMessage' && item.phase === 'final')).toHaveLength(1)
   expect(events.at(-1)?.type).toBe('turn/completed')
   expect(JSON.stringify(events)).not.toMatch(/anureo_output_[a-f0-9]{48}/)
+})
+
+test('structured approvals honor the submission policy and stay local to a reused session', async () => {
+  let number = 0
+  let previousId = ''
+  const f = await fixture(async (input, sink, config) => {
+    const turnId = `turn-${++number}`
+    const outputId = contract(input)
+    const args = { outputId, value: { sum: 42 } }
+    const tool = 'anureo_output__submit_result'
+    await sink.bindSubmission(input.submissionId, turnId)
+    let request = 0
+    const approve = async (name: string, arguments_: unknown, owner = turnId, once = true) => {
+      let selected: string | undefined
+      await sink.requestInteraction({
+        kind: 'approval', interactionId: `${turnId}-${++request}`, turnId: owner,
+        options: [...(once ? [{ id: 'once', label: 'Once', semantic: 'allowOnce' as const }] : []),
+          { id: 'always', label: 'Always', semantic: 'allowSession' },
+          { id: 'deny', label: 'Deny', semantic: 'deny' }],
+        input: { tool_name: name, tool_input: JSON.stringify(arguments_) },
+      }, async response => { if (response?.kind === 'approval') selected = response.optionId })
+      return selected
+    }
+    if (number === 1) {
+      expect(await approve('shell', args)).toBe('deny')
+      expect(await approve(tool, { ...args, outputId: 'wrong' })).toBe('deny')
+      expect(await approve(tool, args, turnId, false)).toBe('deny')
+      expect(await approve(tool, args)).toBe('once')
+      expect(await approve(tool, args)).toBe('deny')
+    } else if (number === 2) {
+      expect(await approve(tool, args)).toBe('deny')
+    } else if (number === 3) {
+      expect(await approve('shell', {})).toBe('once')
+      expect(await approve(tool, args, turnId, false)).toBe('deny')
+    } else {
+      expect(await approve(tool, { ...args, outputId: previousId })).toBe('deny')
+      expect(await approve(tool, args)).toBe('once')
+    }
+    previousId = outputId
+    const mcp = await connect(config!)
+    try {
+      expect(await mcp.callTool({ name: 'submit_result', arguments: args })).not.toHaveProperty('isError', true)
+      await final(sink, turnId)
+    } finally { await mcp.close() }
+  }, 'http', undefined, { approval: async () => ({ kind: 'approval', optionId: 'deny' }) })
+  for (const approvalMode of ['auto', 'manual', 'bypass', 'auto'] as const) {
+    const turn = await f.session.submit({ input: 'Calculate', outputSchema: SCHEMA, approvalMode })
+    expect(await turn.result()).toMatchObject({ status: 'completed', text: '{"sum":42}' })
+  }
 })
 
 test('validation corrections and structurally equal duplicate results are local to one execution', async () => {

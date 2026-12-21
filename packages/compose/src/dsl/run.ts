@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { HarnessSdkError, sdkError } from '@anureo/sdk'
 import { canonicalJson } from '../persistence/json'
 import { compiledGraph, type CompiledGraph } from './compile'
-import { hostBindings, validatePorts, type HostBindings, type RegisteredAction, type WorkflowHost } from './host'
-import type { CompiledWorkflow, JsonValue, PortValues } from './plan'
+import { defineAgent, defineLlm, hostBindings, validatePorts, type HostBindings, type RegisteredAction, type WorkflowHost } from './host'
+import { approvalModes, type AgentExecution, type CompiledWorkflow, type JsonValue, type PortValues } from './plan'
 
 export type RunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
 export type NodeStatus = RunStatus | 'pending' | 'skipped'
@@ -66,8 +66,16 @@ export function runWorkflow(
     }
   }
   const actions = new Map(plan.nodes.map(node => {
-    const action = bindings.actions.get(node.action)
     const expected = { id: node.action, kind: node.kind, inputs: node.inputs, outputs: node.outputs }
+    if (node.kind === 'llm') {
+      if (!bindings.resolveLlm) throw new HarnessSdkError('DSL_LLM_UNAVAILABLE', `The host cannot resolve LLM execution for '${node.id}'.`)
+      if (node.definition) return [node.id, defineLlm(expected, node.definition.prompt, bindings)] as const
+    }
+    if ((node.definition || node.using?.some(port => port.id !== 'approvalMode')) && !bindings.resolveAgent) {
+      throw new HarnessSdkError('DSL_AGENT_UNAVAILABLE', `The host cannot resolve execution for '${node.id}'.`)
+    }
+    if (node.definition) return [node.id, defineAgent(expected, node.definition.prompt, bindings)] as const
+    const action = bindings.actions.get(node.action)
     if (!action || canonicalJson(action.spec) !== canonicalJson(expected)) {
       throw new HarnessSdkError('DSL_CATALOG_MISMATCH', `Action '${node.action}' differs from the compiled plan.`)
     }
@@ -91,6 +99,7 @@ function startRun(
   const states = new Map(plan.nodes.map(node => [node.id, pendingState]))
   const outputs = new Map<string, PortValues>()
   const remaining = new Map(plan.nodes.map(node => [node.id, graph.predecessors.get(node.id)!.size]))
+  const usingByNode = new Map(plan.nodes.flatMap(node => node.using ? [[node.id, node.using] as const] : []))
   const ready = plan.nodes.filter(node => remaining.get(node.id) === 0).map(node => node.id)
   const listeners = new Set<(event: RunEvent) => void>()
   const events: RunEvent[] = []
@@ -141,14 +150,32 @@ function startRun(
     try {
       abort.signal.throwIfAborted()
       const action = actions.get(nodeId)!
-      const entries = [...graph.incoming.get(nodeId)!].map(([port, { source }]) => {
+      const entries = Object.fromEntries([...graph.incoming.get(nodeId)!].map(([port, { source }]) => {
         if ('input' in source) return [port, parameters[source.input]!]
         if ('literal' in source) return [port, source.literal]
         return [port, outputs.get(source.node)![source.port]!]
-      })
-      const values = validatePorts(Object.fromEntries(entries), action.spec.inputs, host.types, 'DSL_INVALID_STEP_INPUT')
+      }))
+      const using = usingByNode.get(nodeId)
+      let execution: AgentExecution | undefined
+      if (using) {
+        const options = Object.fromEntries(using.map(port => {
+          const key = `using.${port.id}`
+          const value = entries[key]
+          delete entries[key]
+          return [port.id, value]
+        }))
+        const { harness, model, baseUrl, apiKeyRef, approvalMode } = validatePorts(options, using, host.types, 'DSL_INVALID_EXECUTION')
+        if ((harness !== undefined && typeof harness !== 'string') || (model !== undefined && typeof model !== 'string')
+          || (baseUrl !== undefined && typeof baseUrl !== 'string') || (apiKeyRef !== undefined && typeof apiKeyRef !== 'string')) {
+          throw new HarnessSdkError('DSL_INVALID_EXECUTION', 'Execution selectors must be strings.')
+        }
+        const mode = approvalMode === undefined ? 'auto' : approvalModes.find(mode => mode === approvalMode)
+        if (mode === undefined) throw new HarnessSdkError('DSL_INVALID_EXECUTION', 'Unknown approval mode.')
+        execution = Object.freeze({ harness, model, baseUrl, apiKeyRef, approvalMode: mode })
+      }
+      const values = validatePorts(entries, action.spec.inputs, host.types, 'DSL_INVALID_STEP_INPUT')
       abort.signal.throwIfAborted()
-      const raw = await action.invoke(values, { runId, nodeId, signal: abort.signal })
+      const raw = await action.invoke(values, { runId, nodeId, signal: abort.signal, ...(execution && { execution }) })
       return { status: 'succeeded', outputs: validatePorts(raw, action.spec.outputs, host.types, 'DSL_INVALID_STEP_OUTPUT') }
     } catch (cause) {
       if (abort.signal.aborted && cause === abort.signal.reason) return { status: 'cancelled' }

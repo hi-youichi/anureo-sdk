@@ -159,6 +159,9 @@ function respondInitialization(p, respond) {
       },
     };
   }
+  if (process.argv.includes('--instructions')) {
+    extensionMetadata = { ahp: { version: 1, ...extensionMetadata?.ahp, instructions: true } };
+  }
   respond({
     protocolVersion: badVersion ? 99 : 1,
     agentInfo: { name: 'vanilla-fake-acp', version: '1.0.0' },
@@ -171,7 +174,7 @@ function respondInitialization(p, respond) {
         ...(scenario === 'no-close' ? {} : { close: {} }),
       },
     },
-    ...(extensions || neutralGoal ? { _meta: { ...(extensions ? extensionMetadata : {}), ...(neutralGoal ? { goal: neutralGoalCapability } : {}) } } : {}),
+    ...(extensionMetadata || neutralGoal ? { _meta: { ...extensionMetadata, ...(neutralGoal ? { goal: neutralGoalCapability } : {}) } } : {}),
   });
   return;
 }

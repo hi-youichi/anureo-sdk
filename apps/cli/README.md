@@ -113,6 +113,45 @@ under the project root. In a Swarm session, use `/compose list`,
 See the [Compose migration guide](../../docs/workflow/migrate-to-compose.md)
 for legacy aliases and recovery behavior.
 
+### Run a Workflow DSL file
+
+Save this workflow as `.anureo/compose/read.workflow` in your workspace.
+
+```text
+workflow read(path: Path): Text {
+  step document = code readText(path: path)
+  return document.text
+}
+```
+
+Run it with a configured backend. This example reads `README.md` in the workspace.
+
+```sh
+printf '%s' '{"path":"README.md"}' | npx anureo workflow run .anureo/compose/read.workflow --harness codex --input -
+```
+
+`--input <file>` reads a JSON object from disk. Use `--input -` for stdin or omit
+it to pass `{}`. Both the workflow path and the input file resolve relative to the
+working directory selected by `--cd`. Put the entry file directly inside
+`.anureo/compose/`. It can [import workflows](../../packages/compose/README.md#importing-workflows)
+from that directory tree.
+
+The command runs locally. Leave `harness` unset on agent steps to use the backend
+selected by `--harness`. The command checks the workflow and its imports before
+launching the backend. The default output is
+a single JSON result. The workflow result is in the Compose run item's
+`extensions.swarm.compose.workflow.result` field. Use `--output stream` for
+JSONL events with step progress. `Ctrl+C` interrupts the run and exits with code
+`130`. Each invocation starts a fresh workflow run.
+
+For a workflow with `llm` steps, pass `--llm-chat-base-url <url>` to use an
+OpenAI-compatible Chat Completions endpoint that supports structured JSON
+Schema output. The CLI receives tokens as a stream and validates the assembled
+JSON before the next step runs. Specify the model in each LLM step. A step's `baseUrl`, when
+present, must match the CLI option. If the step uses `apiKeyRef: "modelgate"`,
+set `ANUREO_LLM_API_KEY_MODELGATE` in the process environment. The key variable
+uses the uppercased reference, which can contain letters, digits, and underscores.
+
 ### Fixed Swarm bees
 
 Store reusable bee profiles as UTF-8 YAML files (`<id>.yaml`) in `~/.anureo/bees/` or `<project>/.anureo/bees/`. Swarm starts at the CLI working directory (`--cd`, if supplied) and uses the nearest ancestor marked by a `.git` directory or file. In a plain directory it uses the working directory itself.
@@ -259,6 +298,7 @@ The events you see per harness, as a verification contract. The mapping lives in
 - [`bin/anureo.ts`](bin/anureo.ts) — executable entry; delegates to `runCli`.
 - [`src/cli.ts`](src/cli.ts) — argument parsing/validation and help text; owns no client lifecycle.
 - [`src/run.ts`](src/run.ts) — client assembly (adapter selection, identity, sandbox mapping) and turn execution.
+- [`src/workflow-file.ts`](src/workflow-file.ts) — workspace file validation, DSL diagnostics, and the workflow turn submission.
 - [`src/models.ts`](src/models.ts) — backend-specific model ID normalization and discovery-failure handling for Swarm instructions.
 - [`src/model-guidance.ts`](src/model-guidance.ts) — user/project model advice loading, whole-entry precedence and overlays onto discovered models.
 - [`src/profiles.ts`](src/profiles.ts) — user and project profile discovery and precedence.

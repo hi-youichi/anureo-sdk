@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HarnessSdkError, sdkError, type Client, type SessionEventSink, type TurnResult } from '@anureo/sdk'
+import { HarnessSdkError, sdkError, type Client, type SessionEventSink, type SubmitOptions, type TurnResult } from '@anureo/sdk'
 import type { JsonSchema, JsonValue, SessionOpenParams, ToolCallItem } from '@anureo/protocol'
 import { runDurable } from '@anureo/compose'
 import type { RunSnapshot } from '@anureo/compose/dsl'
@@ -57,6 +57,7 @@ export interface ComposeStep {
   constraints?: string
   expectedOutput?: string
   outputSchema?: JsonSchema
+  approvalMode?: SubmitOptions['approvalMode']
 }
 
 /** Keep the shared symbol key for existing authoring packages. */
@@ -156,7 +157,7 @@ export class ComposeRunner {
     this.turnId = turnId
     this.ended = new AbortController()
     this.pool ??= new ComposePool({
-      createBee: spec => this.deps.members.createComposeBee(spec),
+      createBee: (spec, backend) => this.deps.members.createComposeBee(spec, backend),
       closeBee: (beeId, completed) => this.deps.members.closeComposeBee(beeId, completed),
       beeSlots: this.deps.members.beeSlots,
     })
@@ -267,7 +268,7 @@ export class ComposeRunner {
     try {
       await this.publishRun(record, 'started')
       signal.throwIfAborted()
-      const run = workflow.run(args, (nodeId, options) => this.client(record, nodeId, options?.profile))
+      const run = workflow.run(args, (nodeId, options) => this.client(record, nodeId, options))
       const stop = () => run.cancel()
       const unsubscribe = run.subscribe(() => {
         record.workflow!.snapshot = run.snapshot()
@@ -288,8 +289,7 @@ export class ComposeRunner {
           record.error = { code: 'DSL_STEP_FAILED', message: 'A workflow step failed' }
         } else if (result.status === 'succeeded') {
           record.status = 'completed'
-          record.resultTruncated = Buffer.byteLength(JSON.stringify(result.value)) > RESULT_PREVIEW_BYTES
-          if (!record.resultTruncated) record.workflow!.result = result.value
+          record.workflow!.result = result.value
         }
       } finally {
         unsubscribe()
@@ -492,7 +492,6 @@ export class ComposeRunner {
       ...(record.workflow ? { workflow: {
         ...(record.workflow.snapshot ? { snapshot: record.workflow.snapshot } : {}),
         ...(record.workflow.result !== undefined ? { result: record.workflow.result } : {}),
-        ...(record.resultTruncated ? { resultTruncated: true } : {}),
       } } : {}),
       ...(record.error !== undefined ? { error: record.error } : {}),
     }
@@ -522,7 +521,6 @@ export class ComposeRunner {
             ])),
           } } : {}),
           ...(record.workflow.result !== undefined ? { result: record.workflow.result } : {}),
-          ...(record.resultTruncated ? { resultTruncated: true } : {}),
         } } : {}),
       } } },
     }
@@ -538,7 +536,7 @@ export class ComposeRunner {
   }
 
   /** One admitted step: queue bounds, concurrency slot, pooled bee, then BeeManager delegation. */
-  private async step(step: ComposeStep, record: RunRecord, workflowNodeId?: string): Promise<TurnResult> {
+  private async step(step: ComposeStep, record: RunRecord, workflowNodeId?: string, harness?: string): Promise<TurnResult> {
     if (this.turnEnded()) throw turnEndedError()
     if (record.waiting >= this.options.limits.maxQueueDepthPerRun) throw new HarnessSdkError('SWARM_COMPOSE_QUEUE_FULL', `More than ${this.options.limits.maxQueueDepthPerRun} steps of this run are waiting for admission`)
     if (record.started + record.waiting >= this.options.limits.maxStepsPerRun) throw new HarnessSdkError('SWARM_COMPOSE_STEP_LIMIT', `This run already started or queued ${this.options.limits.maxStepsPerRun} steps`)
@@ -554,12 +552,12 @@ export class ComposeRunner {
       record.started++
       await this.publishRun(record, 'progress')
       const profile = step.profile
-      if (profile && (step.role !== undefined || step.name !== undefined || step.model !== undefined || step.instructions !== undefined)) {
-        throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'A fixed profile step cannot also set role, name, model or instructions')
+      if (profile && (step.role !== undefined || step.name !== undefined || harness !== undefined || step.model !== undefined || step.instructions !== undefined)) {
+        throw new HarnessSdkError('SWARM_INVALID_PROFILE', 'A fixed profile step cannot also set role, name, harness, model or instructions')
       }
       // A profile step's route follows the profile ID, as with bee_create; the bee takes its name from the profile.
       const role = profile ? profile.id : step.role ?? this.deps.defaultStepRole ?? 'compose'
-      const backend = this.deps.resolveBackend(role)
+      const backend = harness === undefined ? this.deps.resolveBackend(role) : this.workflowBackend(harness)
       const poolKey = poolKeyFor(backend, step.model, step.instructions, profile)
       lease = await this.pool!.acquire({
         role,
@@ -574,6 +572,7 @@ export class ComposeRunner {
         ...(step.constraints !== undefined ? { constraints: step.constraints } : {}),
         ...(step.expectedOutput !== undefined ? { expectedOutput: step.expectedOutput } : {}),
         ...(step.outputSchema !== undefined ? { outputSchema: step.outputSchema } : {}),
+        ...(step.approvalMode !== undefined ? { approvalMode: step.approvalMode } : {}),
       }, { runId: record.runId, runItemId: record.itemId, composeId: record.composeId, legacy: record.legacy, ...(record.parentTaskId !== undefined ? { parentTaskId: record.parentTaskId } : {}), ...(workflowNodeId !== undefined ? { workflowNodeId } : {}), depth: record.depth })
       record.taskIds.add(handle.taskId)
       const outcome = await handle.outcome
@@ -600,8 +599,14 @@ export class ComposeRunner {
     else this.running = Math.max(0, this.running - 1)
   }
 
+  private workflowBackend(harness: string): MemberBackend {
+    const resolve = this.options.workflowBackend
+    if (!resolve) throw new HarnessSdkError('HARNESS_UNAVAILABLE', `Workflow harness '${harness}' is unavailable`)
+    return { client: resolve(harness), route: { kind: 'member', key: harness }, workflowOnly: true }
+  }
+
   /** Façade Client bound to one run; agent()/beer() with it execute as bees. */
-  client(record: RunRecord, workflowNodeId?: string, profile?: ComposeProfileRef): Client {
+  client(record: RunRecord, workflowNodeId?: string, options?: { profile?: ComposeProfileRef; harness?: string }): Client {
     const runner = this
     const delegate: SwarmComposeDelegate = {
       run: { runId: record.runId, depth: record.depth },
@@ -617,7 +622,7 @@ export class ComposeRunner {
       openSession: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       dispose: async () => {},
       sessions: {
-        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open, workflowNodeId, profile),
+        create: async (open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }) => this.façadeSession(record, open, workflowNodeId, options),
         resume: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
         fork: async () => { throw new HarnessSdkError('CAPABILITY_UNSUPPORTED') },
       },
@@ -626,16 +631,16 @@ export class ComposeRunner {
     return client as unknown as Client
   }
 
-  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }, workflowNodeId?: string, profile?: ComposeProfileRef): object {
+  private façadeSession(record: RunRecord, open: { cwd?: string; model?: string; instructions?: string; permissionMode?: string; config?: unknown }, workflowNodeId?: string, options?: { profile?: ComposeProfileRef; harness?: string }): object {
     if (open.permissionMode !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'permissionMode is owned by the swarm session')
     if (open.config !== undefined) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'config is owned by the swarm session')
     if (open.cwd !== undefined && open.cwd !== this.deps.params.cwd) throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'cwd is fixed to the swarm session working directory')
     const capabilities = { input: {}, turn: { inputModalities: ['text'] as const, ...(this.options.outputSchema ? { outputSchema: true } : {}) } }
     return {
       capabilities,
-      submit: async (options: { input: string | unknown[]; outputSchema?: JsonSchema }) => {
-        if (typeof options.input !== 'string') throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'Compose sessions accept a plain text prompt')
-        const result = await this.step({ prompt: options.input, model: open.model, instructions: open.instructions, ...(profile ? { profile } : {}), ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}) }, record, workflowNodeId)
+      submit: async (turn: SubmitOptions) => {
+        if (typeof turn.input !== 'string') throw new HarnessSdkError('SWARM_OPTION_UNSUPPORTED', 'Compose sessions accept a plain text prompt')
+        const result = await this.step({ prompt: turn.input, model: open.model, instructions: open.instructions, profile: options?.profile, outputSchema: turn.outputSchema, approvalMode: turn.approvalMode }, record, workflowNodeId, options?.harness)
         return { result: async () => result }
       },
       close: async () => {},
