@@ -2,6 +2,8 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import Ajv2020 from 'ajv/dist/2020.js'
+import standalone from 'ajv/dist/standalone/index.js'
 
 type Schema = boolean | SchemaObject
 type SchemaObject = {
@@ -13,6 +15,7 @@ type SchemaObject = {
 }
 type MethodTable = Record<string, [params: string, result: string]>
 type ProtocolSchema = {
+  $id: string
   $defs: Record<string, Schema>
   'x-methods': MethodTable
   'x-extension-methods'?: MethodTable
@@ -31,8 +34,10 @@ const definitionRef = /^#\/\$defs\/(\w+)$/
 async function generate({ version, mode }: GenerationOptions): Promise<void> {
   const document = await readProtocolSchema(version)
   assertRpcMethodCoverage(document)
-  const output = renderTypes(document, version)
-  await saveTypes(output, mode)
+  const types = renderTypes(document, version)
+  const validators = renderValidators(document, version)
+  await saveGenerated('types.ts', types, mode)
+  await saveGenerated('validators.mjs', validators, mode)
 }
 
 /** Load the package-relative schema without depending on the invoking shell's working directory. */
@@ -123,13 +128,39 @@ function renderTypes(document: ProtocolSchema, version: 'v1'): string {
 }
 
 /** Check without writing, or await the generated file write; stale/missing targets and IO failures reject. */
-async function saveTypes(output: string, mode: GenerationOptions['mode']): Promise<void> {
-  const target = path.join(root, 'src/generated/types.ts')
+async function saveGenerated(file: string, output: string, mode: GenerationOptions['mode']): Promise<void> {
+  const target = path.join(root, 'src/generated', file)
   if (mode === 'check') {
-    if (await readFile(target, 'utf8') !== output) throw new Error('Generated AHP types differ; run bun run generate')
+    if (await readFile(target, 'utf8') !== output) throw new Error(`Generated AHP ${file} differs; run bun run generate`)
   } else {
     await writeFile(target, output)
   }
+}
+
+function renderValidators(document: ProtocolSchema, version: 'v1'): string {
+  const names = Object.keys(document.$defs).sort()
+  const ajv = new Ajv2020({
+    strict: false, allErrors: true, validateFormats: false, inlineRefs: false,
+    code: { source: true, esm: true, lines: true },
+  })
+  ajv.addSchema(document)
+  let code = standalone(ajv, Object.fromEntries(names.map(name => [name, `${document.$id}#/$defs/${name}`])))
+  const imports: string[] = []
+  // Ajv uses CommonJS paths for runtime helpers even when emitting ESM validators.
+  for (const helper of ['ucs2length', 'equal']) {
+    const specifier = `ajv/dist/runtime/${helper}`
+    const reference = `require("${specifier}").default`
+    if (!code.includes(reference)) continue
+    code = code.replaceAll(reference, `ajv_${helper}`)
+    imports.push(`import ${helper} from "${specifier}.js";`, `const ajv_${helper} = ${helper}.default ?? ${helper};`)
+  }
+  if (/\brequire\(/.test(code)) throw new Error('Unexpected CommonJS dependency in standalone AHP validators')
+  return [
+    `// Generated from schema/${version}/ahp.schema.json. Run bun run generate; do not edit.`,
+    ...imports,
+    code,
+    `export const validators = {\n  ${names.join(',\n  ')},\n};\n`,
+  ].join('\n')
 }
 
 /** Emit a TypeScript type from the schema vocabulary. Throw for unsupported references or type cases. */

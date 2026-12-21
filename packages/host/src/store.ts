@@ -9,7 +9,7 @@ import type { PublicSession,PublicInteraction,HostEvent,OperationResult,EventPag
 import { HostError } from "./errors";
 import { publicQueue,queuePending,type StoredQueueState,type StoredQueueItem } from "./queue";
 
-export type SessionRecord=PublicSession&{inlineSubagents?:import("./subagents").StoredInlineSubagent[];nativeSubagents?:import("./subagents").StoredSubagent[];fallbackTitle?:string;nativeTitle?:string|null;binding:SessionBinding;instructions?:string;mcpServers?:McpServer[];goal?:GoalState;workspaceBinding?:import("./workspaces").WorkspaceBinding;admissionRef?:string;uncertainRuntimeConfigIds?:string[];permissionMode?:string;permissionDowngrade?:{config:JsonObject;permissionMode?:string;key:string;principalId:string;state:"pending"|"failed";error?:string}};
+export type SessionRecord=PublicSession&{inlineSubagents?:import("./subagents").StoredInlineSubagent[];nativeSubagents?:import("./subagents").StoredSubagent[];fallbackTitle?:string;nativeTitle?:string|null;binding:SessionBinding;stagedSideChat?:true;sharedWorktreeOwnerId?:string;instructions?:string;mcpServers?:McpServer[];goal?:GoalState;workspaceBinding?:import("./workspaces").WorkspaceBinding;admissionRef?:string;uncertainRuntimeConfigIds?:string[];permissionMode?:string;permissionDowngrade?:{config:JsonObject;permissionMode?:string;key:string;principalId:string;state:"pending"|"failed";error?:string}};
 export interface PrivateAnswerHint {length:number;first:string;last:string;digest:string;scope?:string}
 interface OperationRow {id:string;principal_id:string;method:string;target:string;idempotency_key:string;request_digest:string;phase:string;state:string;session_id:string|null;turn_id:string|null;result_json:string}
 function canonical(value:unknown):string {
@@ -159,18 +159,23 @@ export class SqliteHostStore {
     this.db.query("INSERT INTO hx_sessions(id,project_id,record_json,last_host_seq) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json,project_id=excluded.project_id").run(record.id,record.projectId,JSON.stringify(record),record.latestSeq);
   }
   sessions(projectId?:string):SessionRecord[] {
-    const rows=(projectId?this.db.query("SELECT id FROM hx_sessions WHERE project_id=? ORDER BY id").all(projectId):this.db.query("SELECT id FROM hx_sessions ORDER BY id").all()) as {id:string}[];
+    const visible = "json_type(record_json,'$.stagedSideChat') IS NULL";
+    const rows=(projectId?this.db.query(`SELECT id FROM hx_sessions WHERE project_id=? AND ${visible} ORDER BY id`).all(projectId):this.db.query(`SELECT id FROM hx_sessions WHERE ${visible} ORDER BY id`).all()) as {id:string}[];
     return rows.map(row=>this.session(row.id));
   }
   sessionIdPage(projectId:string,archived:boolean,cursor:string|undefined,limit:number):{ids:string[];nextCursor:string|null} {
-    const filter="project_id=? AND COALESCE(json_extract(record_json,'$.archived'),0)=?";
+    const filter="project_id=? AND COALESCE(json_extract(record_json,'$.archived'),0)=? AND json_type(record_json,'$.stagedSideChat') IS NULL";
     if(cursor&&!this.db.query(`SELECT 1 FROM hx_sessions WHERE ${filter} AND id=?`).get(projectId,+archived,cursor))throw new HostError("CURSOR_INVALID");
     const rows=this.db.query(`SELECT id FROM hx_sessions WHERE ${filter} AND id>? ORDER BY id LIMIT ?`).all(projectId,+archived,cursor??"",limit+1) as {id:string}[];
     const ids=rows.slice(0,limit).map(row=>row.id);
     return {ids,nextCursor:rows.length>limit?ids.at(-1)!:null};
   }
+  hasActiveWorktreeSideChats(projectId:string,worktreeId:string):boolean {
+    // Include staging rows so a pending native fork keeps the checkout available.
+    return !!this.db.query("SELECT 1 FROM hx_sessions WHERE project_id=? AND json_extract(record_json,'$.workspaceBinding.worktreeId')=? AND json_type(record_json,'$.sharedWorktreeOwnerId') IS NOT NULL AND COALESCE(json_extract(record_json,'$.archived'),0)=0 LIMIT 1").get(projectId,worktreeId);
+  }
   publicSession(id:string):PublicSession {
-    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,backgroundTaskCount,...session}=this.session(id);
+    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,backgroundTaskCount,stagedSideChat,sharedWorktreeOwnerId,...session}=this.session(id);
     const live = session.status === "ready" || session.status === "running";
     return {...session,...(live && backgroundTaskCount !== undefined ? { backgroundTaskCount } : {}),pendingInteractions:this.interactions(id).filter(i=>i.state!=="resolved")};
   }
@@ -236,6 +241,14 @@ export class SqliteHostStore {
     if(row.binding_generation!==(this.session(sessionId).bindingGeneration??1))throw new HostError("BOUNDARY_GENERATION_MISMATCH");
     return {...boundary,...(row.native_turn_id?{nativeTurnId:row.native_turn_id}:{})};
   }
+  lastStoppedTurn(sessionId: string, bindingGeneration: number): string | undefined {
+    const row = this.db.query(`
+      SELECT turn_id FROM hx_turns WHERE session_id=? AND binding_generation=?
+        AND execution_state='stopped' AND terminal_host_seq IS NOT NULL AND native_turn_id IS NOT NULL
+      ORDER BY terminal_host_seq DESC LIMIT 1
+    `).get(sessionId, bindingGeneration) as { turn_id: string } | null;
+    return row?.turn_id;
+  }
   nativeTurn(sessionId:string,turnId?:string):string|undefined {
     const row=(turnId?this.db.query("SELECT native_turn_id FROM hx_turns WHERE session_id=? AND turn_id=?").get(sessionId,turnId):this.db.query("SELECT native_turn_id FROM hx_turns WHERE session_id=? AND execution_state IN ('running','unknown') ORDER BY rowid DESC LIMIT 1").get(sessionId)) as {native_turn_id:string|null}|null;
     return row?.native_turn_id??undefined;
@@ -293,7 +306,12 @@ export class SqliteHostStore {
   incomplete():{row:OperationRow;value:OperationResult}[] {
     return (this.db.query("SELECT id FROM hx_operations WHERE state='accepted' OR state='unknown'").all() as {id:string}[]).map(({id})=>this.operation(id)!);
   }
+  discardStagedSideChat(id: string): void {
+    this.db.query("DELETE FROM hx_sessions WHERE id=? AND json_type(record_json,'$.stagedSideChat') IS NOT NULL").run(id);
+    this.privateHints.delete(id);
+  }
   recover():void {
+    this.db.exec("DELETE FROM hx_sessions WHERE json_type(record_json,'$.stagedSideChat') IS NOT NULL");
     const uncertainOperations = new Set<string>();
     for(const {row,value} of this.incomplete()) {
       if(row.session_id&&(value.state==="unknown"||row.phase!=="accepted"))uncertainOperations.add(row.session_id);
@@ -406,9 +424,43 @@ export class SqliteHostStore {
       changed={...state,items:state.items.filter(queuePending)};
     })();return changed;
   }
+  completeQueueSideChat(sourceId: string, expectedRevision: number, itemId: string, child: SessionRecord, initial: OperationResult): { operation: OperationResult; events: HostEvent[] } {
+    const committed = this.db.transaction(() => {
+      let item!: StoredQueueItem;
+      const source = this.mutateQueue(sourceId, expectedRevision, state => {
+        const index = state.items.findIndex(candidate => candidate.id === itemId);
+        if (index < 0) throw new HostError("QUEUE_ITEM_NOT_FOUND");
+        item = state.items[index]!;
+        if (item.state !== "queued") throw new HostError("QUEUE_ITEM_BUSY");
+        state.items.splice(index, 1);
+      });
+      delete child.stagedSideChat;
+      this.saveSession(child);
+      this.inheritPrivate(sourceId, child.id);
+      delete item.dispatchRequested;
+      const target = this.mutateQueue(child.id, 0, state => {
+        state.items.push({ ...item, bindingGeneration: child.bindingGeneration ?? 1, updatedAt: Date.now() });
+      });
+      const operation = this.finishOperation({
+        ...initial, state: "completed", outcomeUnknown: false, sessionId: child.id, turnId: item.turnId,
+        revision: child.revision, result: { itemId: item.id },
+      });
+      const events: HostEvent[] = [];
+      for (const [id, queue] of [[sourceId, source], [child.id, target]] as const) {
+        const event = this.append(id, { type: "host/queue", payload: { queue: publicQueue(queue) as unknown as JsonObject } }, undefined, {}, false);
+        if (event) events.push(event);
+      }
+      return { operation, events };
+    })();
+    for (const _event of committed.events) this.hooks.afterCommit?.();
+    return committed;
+  }
   queueItem(id:string,itemId:string):StoredQueueItem {
     const row=this.db.query("SELECT record_json FROM hx_queue_items WHERE session_id=? AND id=?").get(id,itemId) as {record_json:string}|null;
     if(!row)throw new HostError("QUEUE_ITEM_NOT_FOUND");return JSON.parse(row.record_json) as StoredQueueItem;
+  }
+  invalidateQueueRemovals(id: string): void {
+    this.db.query("UPDATE hx_queue_items SET record_json=json_remove(record_json, '$.removal') WHERE session_id=? AND state='cancelled' AND json_type(record_json, '$.removal') IS NOT NULL").run(id);
   }
   /** 会话是否已开始：已执行过 turn（hx_turns，含 native 历史 index）或携带继承的 turn 输入事件（fork）。>0 即 Harness 锁定。 */
   executedTurns(id:string):boolean {

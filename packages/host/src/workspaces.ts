@@ -13,6 +13,8 @@ export type WorkspaceIntegration = { result: 'merged' | 'noop' | 'conflict' | 'p
 export interface WorkspacePort {
   allocate(context: WorkspaceContext & { request?: WorkspaceRequest }): Promise<WorkspaceAllocation>
   get(context: WorkspaceContext): Promise<WorkspaceBinding>
+  /** Validate the registered checkout and commit the borrower under the owner's workspace lock. */
+  withSharedWorktree?(context: WorkspaceContext & { ownerSessionId: string; binding: WorkspaceBinding }, commit: () => void): Promise<void>
   integrate(context: WorkspaceContext & { worktreeId: string; mode: 'merge' | 'patch'; message?: string; force?: boolean; evidence: WorkspaceStopEvidence }): Promise<WorkspaceIntegration>
   discard(context: WorkspaceContext & { worktreeId: string; force?: boolean; evidence: WorkspaceStopEvidence }): Promise<WorkspaceBinding>
 }

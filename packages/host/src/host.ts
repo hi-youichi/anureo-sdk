@@ -22,7 +22,7 @@ import { sessionSummary, type SessionListParams, type SessionListResult } from "
 import type { HostActor } from "./scoped-host";
 import { HostError,historyReadError,hostError,rpcError } from "./errors";
 import { PersistentSecretRedactor } from "./persistent-secrets";
-import { publicQueue,type StoredQueueItem } from "./queue";
+import { cancelQueueItem,publicQueue,queueRemoval,restoreQueueItem,type StoredQueueItem } from "./queue";
 import { assertWorkspaceMutable,type WorkspacePort,type WorkspaceRequest,type WorkspaceAllocation,type WorkspaceStopEvidence } from "./workspaces";
 
 export type Role="viewer"|"member"|"maintainer";
@@ -110,7 +110,7 @@ interface LiveSession {client:Client;session:Session;reader:AsyncIterator<AhpEve
 interface Subscription {id:string;sessionId:string;connection:HostConnection;lastSeq:number;pending:number;bytes:number;tail:Promise<void>;active:boolean}
 type Values=Record<string,unknown>;
 const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"] as const;
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard",...Array.from(["enqueue","update","remove","reorder","clear","pause","resume","run","steer","retry"],action=>`hx.queue.${action}`)]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard",...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
 const str=(p:Values,key:string)=>{const v=p[key];if(typeof v!=="string"||!v)throw new HostError("INVALID_PARAMS");return v;};
@@ -308,6 +308,7 @@ export class HarnessHost {
   }
   private async applyPermissionDowngrade(id:string):Promise<boolean> {
     const reserved=await this.serial(id,async()=>{const record=this.store.session(id),pending=record.permissionDowngrade;if(!pending)return undefined;
+      this.store.invalidateQueueRemovals(id);
       if(pending.state==="failed"||this.controlBusy.has(id)||this.bindingBusy.has(id)||record.activeTurnId||["running","opening","recoveryRequired"].includes(record.status)||record.goal?.status==="active"||this.store.interactions(id).some(item=>item.state!=="resolved"))return undefined;
       const previous=this.store.lookup(pending.principalId,"host.permissions.downgrade",id,pending.key);
       if(previous){if(previous.value.state==="completed"){delete record.permissionDowngrade;this.store.saveSession(record);}else{pending.state="failed";pending.error=previous.value.outcomeUnknown?"RESULT_UNKNOWN":previous.value.error?.code??"PERMISSION_DOWNGRADE_FAILED";record.permissionDowngrade=pending;if(previous.value.outcomeUnknown)record.status="recoveryRequired";this.store.saveSession(record);}return undefined;}
@@ -348,6 +349,7 @@ export class HarnessHost {
   }
   private async authorizedSession(connection:HostConnection,p:Values,minimum:Role):Promise<SessionRecord> {
     const record=this.store.session(str(p,"sessionId"));
+    if(record.stagedSideChat)throw new HostError("SESSION_NOT_FOUND");
     if(p.projectId!==undefined&&p.projectId!==record.projectId)throw new HostError("PROJECT_FORBIDDEN");
     await this.access(connection,record.projectId,minimum);return record;
   }
@@ -421,7 +423,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1"],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -564,6 +566,13 @@ export class HarnessHost {
       if(current&&revisionRequired.has(method)&&p.expectedRevision!==current.revision)throw new HostError("REVISION_CONFLICT");
       if(current&&method.startsWith("hx.queue.")&&p.expectedQueueRevision!==this.store.queue(current.id).revision)throw new HostError("QUEUE_REVISION_CONFLICT");
       if(current&&method.startsWith("hx.queue.")&&this.bindingBusy.has(current.id))throw new HostError("SESSION_BUSY");
+      if(current&&["hx.workspace.integrate","hx.workspace.discard"].includes(method)){
+        if(current.sharedWorktreeOwnerId)throw new HostError("WORKTREE_OWNER_REQUIRED");
+        const worktreeId=current.workspaceBinding?.worktreeId;
+        if(worktreeId&&this.store.hasActiveWorktreeSideChats(current.projectId,worktreeId))throw new HostError("WORKTREE_SIDE_CHAT_IN_USE");
+      }
+      if(current?.sharedWorktreeOwnerId&&method==="hx.session.archive"&&
+        (this.queuePumps.has(current.id)||current.goal?.status==="active"||current.backgroundTaskCount))throw new HostError("SESSION_BUSY");
       if(current&&["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.assertProductIdle(current);
       if(current?.permissionDowngrade&&!p._trusted&&!["hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel","hx.session.close","hx.queue.clear","hx.queue.remove","hx.queue.pause"].includes(method)&&!(current.permissionDowngrade.state==="failed"&&method==="hx.session.harness.set"))throw new HostError("PERMISSION_DOWNGRADE_PENDING");
       if(current?.archived&&method!=="hx.session.restore")throw new HostError("SESSION_ARCHIVED");
@@ -584,8 +593,8 @@ export class HarnessHost {
       }
       if(current&&method==="hx.turn.start"&&!p._trustedQueue&&this.store.queue(current.id).items.length)throw new HostError("SESSION_BUSY");
       if(current?.status==="recoveryRequired"&&method!=="hx.turn.interrupt")throw new HostError("RECOVERY_REQUIRED");
-      const sessionId=method==="hx.session.fork"?randomUUID():current?.id??randomUUID();const turnId=["hx.turn.start","hx.review.start","hx.queue.enqueue","hx.queue.retry"].includes(method)?optionalStr(p,"_turnId")??randomUUID():method==="hx.turn.steer"?str(p,"expectedTurnId"):optionalStr(p,"turnId");
-      const initial=this.store.beginOperation(randomUUID(),principal.userId,method,target,key,digest,sessionId,turnId);
+      const sessionId=method==="hx.session.fork"||method==="hx.queue.sideChat"?randomUUID():current?.id??randomUUID();const turnId=["hx.turn.start","hx.review.start","hx.queue.enqueue","hx.queue.retry"].includes(method)?optionalStr(p,"_turnId")??randomUUID():method==="hx.turn.steer"?str(p,"expectedTurnId"):optionalStr(p,"turnId");
+      const initial=this.store.beginOperation(randomUUID(),principal.userId,method,target,key,digest,method==="hx.queue.sideChat"?target:sessionId,turnId);
       if(exclusive||queueControl)this.controlBusy.add(target);
       if(["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.bindingBusy.add(target);
       if(current&&["hx.turn.start","hx.review.start"].includes(method)){this.store.clearEvidence(current.id,current.bindingGeneration??1,"session");current.activeTurnId=turnId;current.status="running";this.store.saveSession(current);}
@@ -594,6 +603,7 @@ export class HarnessHost {
     });
     if("existing"in reservation)return reservation.existing!;
     const {initial,current,sessionId,turnId,exclusive,queueControl}=reservation;
+    if(method==="hx.queue.sideChat")return this.moveQueueToSideChat(connection,current!,p,sessionId,principal,initial);
     // Native calls may require an interaction before returning their start acknowledgement.
     // Never hold the command reservation lock while waiting for a backend response.
     try {
@@ -628,6 +638,111 @@ export class HarnessHost {
         const failed=this.store.finishOperation({...initial,state:error.outcomeUnknown?"unknown":"failed",outcomeUnknown:error.outcomeUnknown,error});
         this.publishTurnOperation(method,failed);return failed;
       }finally{if(exclusive||queueControl)this.controlBusy.delete(target);this.bindingBusy.delete(target);this.scheduleQueue(sessionId);}
+  }
+  private async moveQueueToSideChat(connection: HostConnection, source: SessionRecord, p: Values, id: string, principal: Principal, initial: OperationResult): Promise<OperationResult> {
+    let live: LiveSession | undefined;
+    const release = async () => {
+      if (!live) return;
+      const staged = live;
+      live = undefined;
+      try { await this.disposeLive(staged); }
+      catch { try { this.options.onError?.("SIDE_CHAT_CLOSE_FAILED"); } catch {} }
+      finally { this.releaseRuntime(staged.runtimeConfigId); }
+    };
+    try {
+      const worktree = source.workspace?.kind === "worktree" || source.workspaceBinding?.kind === "worktree";
+      if (worktree && (!source.workspaceBinding?.worktreeId || !this.options.workspaces?.withSharedWorktree)) throw new HostError("SIDE_CHAT_WORKTREE_UNAVAILABLE");
+      const itemId = str(p, "itemId");
+      const expectedRevision = p.expectedQueueRevision as number;
+      const queue = this.store.queue(source.id);
+      if (queue.revision !== expectedRevision) throw new HostError("QUEUE_REVISION_CONFLICT");
+      const item = queue.items.find(candidate => candidate.id === itemId);
+      if (!item) throw new HostError("QUEUE_ITEM_NOT_FOUND");
+      if (item.state !== "queued") throw new HostError("QUEUE_ITEM_BUSY");
+      const generation = source.bindingGeneration ?? 1;
+      if (item.bindingGeneration !== generation || item.runtimeConfigId !== source.runtimeConfigId) throw new HostError("BINDING_GENERATION_MISMATCH");
+      const fork = source.capabilities?.session?.fork;
+      const stopped = fork?.includes("through") ? this.store.lastStoppedTurn(source.id, generation) : undefined;
+      const boundary: Boundary | undefined = stopped ? { turnId: stopped, relation: "through" }
+        : source.activeTurnId && fork?.includes("before") ? { turnId: source.activeTurnId, relation: "before" } : undefined;
+      if (!source.binding.nativeRef || !boundary) throw new HostError("SIDE_CHAT_CONTEXT_UNAVAILABLE");
+      const nativeBoundary = this.store.boundary(source.id, boundary);
+      if (!nativeBoundary.nativeTurnId) throw new HostError("SIDE_CHAT_CONTEXT_UNAVAILABLE");
+
+      const title = item.input.filter(block => block.type === "text").map(block => block.text).join(" ").trim();
+      const fallbackTitle = title ? Array.from(title).slice(0, 100).join("") : undefined;
+      const child: SessionRecord = {
+        id, projectId: source.projectId, ownerId: principal.userId, adapterId: source.adapterId,
+        runtimeConfigId: source.runtimeConfigId, cwd: source.cwd, binding: { ...source.binding, sessionId: id },
+        bindingGeneration: 1, config: item.configSnapshot, model: item.modelSnapshot, status: "opening",
+        latestSeq: 0, revision: 1, archived: false, createdAt: Date.now(), updatedAt: Date.now(),
+        parent: { sessionId: source.id, boundary, bindingGeneration: generation },
+        workspace: source.workspace, workspaceBinding: source.workspaceBinding, agentId: source.agentId,
+        instructions: source.instructions, mcpServers: source.mcpServers, executionMode: source.executionMode,
+        title: fallbackTitle, fallbackTitle, stagedSideChat: true,
+        ...(worktree ? { sharedWorktreeOwnerId: source.sharedWorktreeOwnerId ?? source.id } : {}),
+      };
+      if (worktree) {
+        await this.withSharedWorktree(child, principal, () => {
+          const latest = this.store.session(source.id);
+          if (latest.archived) throw new HostError("SESSION_ARCHIVED");
+          if (this.bindingBusy.has(source.id) || latest.cwd !== source.cwd ||
+              (latest.bindingGeneration ?? 1) !== generation) throw new HostError("BINDING_GENERATION_MISMATCH");
+          this.store.saveSession(child);
+        });
+      } else this.store.saveSession(child);
+      await this.validateConfig(principal, child, item.configSnapshot, item.overrides);
+      live = await this.prepareLive(child, this.runtime(source), "fork", {
+        sourceSessionId: source.id, nativeRef: source.binding.nativeRef,
+        boundary: { ...nativeBoundary, turnId: nativeBoundary.nativeTurnId },
+      });
+      if (live.session.snapshot.activeTurnIds.length) throw new HostError("SIDE_CHAT_CONTEXT_UNAVAILABLE");
+      const latestPrincipal = await this.access(connection, source.projectId, "maintainer");
+      if (latestPrincipal.userId !== principal.userId) throw new HostError("AUTH_REQUIRED");
+      await this.validateConfig(latestPrincipal, child, item.configSnapshot, item.overrides);
+      if (this.shuttingDown || this.storageClosed) throw new HostError("HOST_CLOSED");
+      const latest = this.store.session(source.id);
+      if (latest.archived) throw new HostError("SESSION_ARCHIVED");
+      if (latest.permissionDowngrade) throw new HostError("PERMISSION_DOWNGRADE_PENDING");
+      if (latest.status === "recoveryRequired") throw new HostError("RECOVERY_REQUIRED");
+      if (this.bindingBusy.has(source.id) || (latest.bindingGeneration ?? 1) !== generation ||
+          latest.runtimeConfigId !== source.runtimeConfigId || latest.cwd !== source.cwd ||
+          !isDeepStrictEqual(latest.binding.nativeRef, source.binding.nativeRef)) {
+        throw new HostError("BINDING_GENERATION_MISMATCH");
+      }
+      child.binding = { ...live.session.binding };
+      child.capabilities = live.session.capabilities;
+      child.capabilityRevision = 1;
+      child.status = "ready";
+      const committed = this.store.completeQueueSideChat(source.id, expectedRevision, itemId, child, initial);
+      // No submit is sent before the source removal, target queue and receipt commit together.
+      try {
+        this.installLive(child, live);
+        live = undefined;
+      } catch {
+        await release();
+        try { this.options.onError?.("SIDE_CHAT_INSTALL_FAILED"); } catch {}
+      }
+      for (const event of committed.events) this.publish(event);
+      this.scheduleQueue(source.id);
+      this.scheduleQueue(child.id);
+      return committed.operation;
+    } catch (cause) {
+      await release();
+      if (this.storageClosed) return this.closedResults.get(initial.operationId) ?? this.unknownResult(initial);
+      const persisted = this.store.operation(initial.operationId)?.value;
+      if (persisted?.state === "completed") {
+        this.scheduleQueue(source.id);
+        this.scheduleQueue(id);
+        return persisted;
+      }
+      this.store.discardStagedSideChat(id);
+      this.secrets.delete(id);
+      const error = hostError(cause);
+      // An uncertain fork may leave a native thread, but no queued input was moved or started.
+      const failure = error.outcomeUnknown ? hostError(new HostError("SIDE_CHAT_OPEN_FAILED")) : error;
+      return this.store.finishOperation({ ...initial, state: "failed", outcomeUnknown: false, error: failure });
+    }
   }
   private publishTurnOperation(method:HxMethod,result:OperationResult):void {
     if(!["hx.turn.start","hx.turn.steer","hx.session.revert"].includes(method)||!result.sessionId||!this.hasSession(result.sessionId))return;
@@ -675,7 +790,21 @@ export class HarnessHost {
         const next=this.store.session(id);next.status="closed";this.store.saveSession(next);return {closed:true};
       }
       case "hx.session.archive":case "hx.session.restore": {
-        const next=this.store.session(id);next.archived=method==="hx.session.archive";this.store.saveSession(next);return this.publicSession(id) as unknown as JsonValue;
+        const archived=method==="hx.session.archive";
+        if(current.sharedWorktreeOwnerId&&archived){
+          const proof=await this.executionEvidence(id,undefined,true);
+          if(!proof.quiescent)throw new HostError("RESULT_UNKNOWN","Native execution stop has not been verified",false,true);
+          await this.closeLive(id);
+        }
+        const commit=()=>{
+          const next=this.store.session(id);
+          next.archived=archived;
+          if(archived&&next.sharedWorktreeOwnerId)next.status="closed";
+          this.store.saveSession(next);
+        };
+        if(current.sharedWorktreeOwnerId&&!archived)await this.withSharedWorktree(current,principal,commit);
+        else commit();
+        return this.publicSession(id) as unknown as JsonValue;
       }
       case "hx.session.fork": {
         const nextId=id,binding={...current.binding,sessionId:nextId};
@@ -684,7 +813,7 @@ export class HarnessHost {
         const resolvedBoundary=this.store.boundary(current.id,p.boundary as Boundary);
         const boundary={...resolvedBoundary,turnId:resolvedBoundary.nativeTurnId??resolvedBoundary.turnId};
         let allocation:WorkspaceAllocation|undefined;
-        if(this.options.workspaces){allocation=await this.options.workspaces.allocate({principal,projectId,sessionId:nextId,request:p.workspace as WorkspaceRequest|undefined});next.cwd=realpathSync(allocation.binding.cwd);next.workspaceBinding=allocation.binding;next.workspace=this.workspacePublic(allocation.binding);}
+        if(this.options.workspaces){allocation=await this.options.workspaces.allocate({principal,projectId,sessionId:nextId,request:p.workspace as WorkspaceRequest|undefined});next.cwd=realpathSync(allocation.binding.cwd);next.workspaceBinding=allocation.binding;next.workspace=this.workspacePublic(allocation.binding);delete next.sharedWorktreeOwnerId;}
         else if(p.workspace&&(p.workspace as Values).kind!=="project")throw new HostError("WORKSPACE_UNAVAILABLE");
         this.store.saveSession(next);this.store.inheritPrivate(current.id,nextId);try{await this.open(next,"fork",{sourceSessionId:current.id,nativeRef:current.binding.nativeRef,boundary});}catch(cause){if(allocation?.created)await allocation.rollback().catch(()=>{});throw cause;}return this.publicSession(nextId) as unknown as JsonValue;
       }
@@ -753,6 +882,14 @@ export class HarnessHost {
     await this.options.validateConfig?.({principal,sessionId:record.id,projectId:record.projectId,runtimeConfigId:record.runtimeConfigId,adapterId:record.adapterId,config:structuredClone(config),...(overrides?{overrides:structuredClone(overrides)}:{})});
   }
   private workspacePublic(binding:import('./workspaces').WorkspaceBinding) {const {cwd,...metadata}=binding;return metadata;}
+  private async withSharedWorktree(record:SessionRecord,principal:Principal,commit:()=>void):Promise<void> {
+    const port=this.options.workspaces;
+    if(!port?.withSharedWorktree||!record.sharedWorktreeOwnerId||!record.workspaceBinding)throw new HostError("SIDE_CHAT_WORKTREE_UNAVAILABLE");
+    await port.withSharedWorktree({
+      principal,projectId:record.projectId,sessionId:record.id,
+      ownerSessionId:record.sharedWorktreeOwnerId,binding:{...record.workspaceBinding,cwd:record.cwd},
+    },commit);
+  }
   private assertProductIdle(record:SessionRecord):void {
     assertWorkspaceMutable({status:record.status,activeTurnId:record.activeTurnId,pendingInteractions:this.store.interactions(record.id).some(item=>item.state!=="resolved"),pendingQueue:this.store.queue(record.id).items.length>0,unknownOperation:this.store.evidence(record.id,record.bindingGeneration??1,"session")?.quiescent!==true&&this.store.incomplete().some(item=>item.row.session_id===record.id&&item.value.outcomeUnknown&&!this.store.operationStopped(record.id,item.value.operationId)),activeGoal:record.goal?.status==="active",managed:!!record.managed,executedTurns:this.store.executedTurns(record.id)});
   }
@@ -770,31 +907,57 @@ export class HarnessHost {
     }
     if(action==="steer")await this.validateConfig(principal,current,current.config);
     if(action==="run"&&this.store.interactions(id).some(item=>item.state!=="resolved"))throw new HostError("SESSION_BUSY");
+    const removalId = action === "restore" ? str(p,"removeOperationId") : undefined;
+    const removed = removalId ? this.store.queueItem(id,str(p,"itemId")) : undefined;
+    if (removed && removalId) {
+      const removal = queueRemoval(removed,removalId);
+      if (removed.bindingGeneration !== (current.bindingGeneration ?? 1) || removed.runtimeConfigId !== current.runtimeConfigId) {
+        throw new HostError("BINDING_GENERATION_MISMATCH");
+      }
+      if (removal.state === "queued") await this.validateConfig(principal,current,removed.configSnapshot,removed.overrides);
+    }
     let steering:StoredQueueItem|undefined;
     const changed=this.store.mutateQueue(id,p.expectedQueueRevision as number,state=>{
-      if((this.store.session(id).bindingGeneration??1)!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
+      const latest = this.store.session(id);
+      if((latest.bindingGeneration??1)!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
       const item=typeof p.itemId==="string"?state.items.find(item=>item.id===p.itemId):undefined;
-      if(["update","remove","run","steer","retry"].includes(action)&&!item)throw new HostError("QUEUE_ITEM_NOT_FOUND");
+      if(["update","remove","run","steer","retry","dispatch"].includes(action)&&!item)throw new HostError("QUEUE_ITEM_NOT_FOUND");
       if(item&&["dispatching","running","unknown"].includes(item.state))throw new HostError(item.state==="unknown"?"RECOVERY_REQUIRED":"QUEUE_ITEM_BUSY");
       if(action==="enqueue"){
         state.items.push({id:operationId,turnId:turnId!,state:"queued",input:this.redactor(id).json(p.input as JsonValue) as unknown as InputBlock[],...(Array.isArray(p.references)?{references:p.references as HxContextReference[]}:{}),executionInput:input!,configSnapshot:structuredClone(current.config),...(current.model?{modelSnapshot:current.model}:{}),runtimeConfigId:current.runtimeConfigId,ownerId:principal.userId,bindingGeneration:current.bindingGeneration??1,createdAt:now,updatedAt:now,...(p.overrides?{overrides:p.overrides as JsonObject}:{}),...(p.outputSchema!==undefined?{outputSchema:p.outputSchema as boolean|JsonObject}:{})});
       }else if(action==="update"){
         if(item!.state!=="queued"&&item!.state!=="failed")throw new HostError("QUEUE_ITEM_BUSY");
+        delete item!.dispatchRequested;
         Object.assign(item!,{input:p.input,executionInput:input,references:p.references??[],configSnapshot:structuredClone(current.config),modelSnapshot:current.model,updatedAt:now,...(p.overrides?{overrides:p.overrides}:{}),...(p.outputSchema!==undefined?{outputSchema:p.outputSchema}:{})});
-      }else if(action==="remove")state.items=state.items.filter(value=>value.id!==item!.id);
+      }else if(action==="remove")cancelQueueItem(state,item!,operationId,now);
+      else if(removed&&removalId){
+        if (latest.archived) throw new HostError("SESSION_ARCHIVED");
+        if (latest.permissionDowngrade) throw new HostError("PERMISSION_DOWNGRADE_PENDING");
+        // Permission downgrades may invalidate a removal while configuration validation is in flight.
+        restoreQueueItem(state,this.store.queueItem(id,removed.id),removalId,now);
+      }
       else if(action==="clear"){
         if(state.items.some(value=>value.state==="unknown"))throw new HostError("RECOVERY_REQUIRED");state.items=state.items.filter(value=>value.state==="dispatching"||value.state==="running");state.paused=false;
       }else if(action==="reorder"){
         const ids=p.itemIds as string[],queued=state.items.filter(value=>value.state==="queued"),fixed=state.items.filter(value=>value.state!=="queued");
         if(new Set(ids).size!==ids.length||ids.length!==queued.length||ids.some(itemId=>!queued.some(value=>value.id===itemId)))throw new HostError("QUEUE_ORDER_INVALID");state.items=[...fixed,...ids.map(itemId=>queued.find(value=>value.id===itemId)!)];
-      }else if(action==="pause")state.paused=true;
+      }else if(action==="pause"){
+        state.paused=true;
+        for(const value of state.items)delete value.dispatchRequested;
+      }
       else if(action==="resume"){if(state.items.some(value=>value.state==="unknown"))throw new HostError("RECOVERY_REQUIRED");state.paused=false;}
       else if(action==="retry"){
         if(item!.state!=="failed")throw new HostError("QUEUE_ITEM_NOT_FAILED");Object.assign(item!,{state:"queued",turnId:turnId!,updatedAt:now});delete item!.error;delete item!.operationId;
       }else if(action==="run"){
-        if(item!.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");state.items=[item!,...state.items.filter(value=>value.id!==item!.id)];state.paused=false;
+        if(item!.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");
+        for(const value of state.items)delete value.dispatchRequested;
+        state.items=[item!,...state.items.filter(value=>value.id!==item!.id)];state.paused=false;
+      }else if(action==="dispatch"){
+        if(item!.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");
+        if(this.controlBusy.has(id)||!this.queueCanDispatch(latest,state)||state.items.some(value=>value.dispatchRequested))throw new HostError("SESSION_BUSY");
+        item!.dispatchRequested=true;
       }else if(action==="steer"){
-        if(item!.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");item!.state="dispatching";item!.operationId=operationId;item!.updatedAt=now;steering=structuredClone(item!);
+        if(item!.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");delete item!.dispatchRequested;item!.state="dispatching";item!.operationId=operationId;item!.updatedAt=now;steering=structuredClone(item!);
       }
     });
     this.publishQueue(id);
@@ -814,24 +977,51 @@ export class HarnessHost {
     if(this.shuttingDown||this.storageClosed)return;if(this.queuePumps.has(id)){this.queueAgain.add(id);return;}
     const pending=Promise.resolve().then(()=>this.drainQueue(id)).catch(cause=>{try{this.options.onError?.(hostError(cause).code);}catch{}}).finally(()=>{if(this.queuePumps.get(id)===pending)this.queuePumps.delete(id);if(this.queueAgain.delete(id))this.scheduleQueue(id);});this.queuePumps.set(id,pending);
   }
+  private queueCanDispatch(record:SessionRecord,queue:HxQueueState):boolean {
+    return !record.archived&&!record.managed&&record.status!=="recoveryRequired"&&record.status!=="running"&&!record.activeTurnId&&record.goal?.status!=="active"&&
+      !queue.items.some(item=>["dispatching","running","unknown"].includes(item.state))&&!this.store.interactions(record.id).some(item=>item.state!=="resolved");
+  }
   private async drainQueue(id:string):Promise<void> {
     if(this.shuttingDown||!this.hasSession(id)||this.controlBusy.has(id)||this.bindingBusy.has(id))return;
     if(this.store.session(id).permissionDowngrade){await this.applyPermissionDowngrade(id);if(this.store.session(id).permissionDowngrade)return;}
     const queue=this.store.queue(id),record=this.store.session(id);
-    if(queue.paused||record.archived||record.managed||record.status==="recoveryRequired"||record.status==="running"||record.activeTurnId||record.goal?.status==="active"||queue.items.some(item=>["dispatching","running","unknown"].includes(item.state))||this.store.interactions(id).some(item=>item.state!=="resolved"))return;
-    const item=queue.items.find(item=>item.state==="queued");if(!item)return;
+    if(!this.queueCanDispatch(record,queue))return;
+    const selected=queue.items.find(item=>item.state==="queued"&&item.dispatchRequested);
+    const item=selected??(queue.paused?undefined:queue.items.find(item=>item.state==="queued"));if(!item)return;
+    // A removed item can return with the same ID. Recheck the queue before committing this dispatch.
+    const queueChanged = () => {
+      if (this.shuttingDown || this.storageClosed) return true;
+      if (this.store.queue(id).revision === queue.revision) return false;
+      this.queueAgain.add(id);
+      return true;
+    };
     const connection:HostConnection={id:`queue:${id}`,principal:()=>({userId:item.ownerId,mode:"on"}),send:()=>{}};
-    try{await this.access(connection,record.projectId,"maintainer");}catch(cause){this.store.mutateQueue(id,undefined,state=>{state.paused=true;const current=state.items.find(value=>value.id===item.id);if(current){current.state="failed";current.error=hostError(cause);}});this.publishQueue(id);return;}
+    try{await this.access(connection,record.projectId,"maintainer");}catch(cause){if(queueChanged())return;this.store.mutateQueue(id,queue.revision,state=>{state.paused=true;const current=state.items.find(value=>value.id===item.id);if(current){delete current.dispatchRequested;current.state="failed";current.error=hostError(cause);}});this.publishQueue(id);return;}
+    if(queueChanged())return;
+    let opening = false;
     try{
       await this.validateConfig(this.principal(connection),record,item.configSnapshot,item.overrides);
+      if(queueChanged())return;
       if((record.bindingGeneration??1)!==item.bindingGeneration||record.runtimeConfigId!==item.runtimeConfigId)throw new HostError("BINDING_GENERATION_MISMATCH");
-      if(!this.live.has(id))await this.open(record,record.binding.nativeRef?"resume":"new");
+      if (!this.live.has(id)) {
+        opening = true;
+        await this.open(record,record.binding.nativeRef?"resume":"new");
+      }
     }catch(cause){
-      const error=hostError(cause);this.store.mutateQueue(id,undefined,state=>{const current=state.items.find(value=>value.id===item.id);if(current){current.state=error.outcomeUnknown?"unknown":"failed";current.error=error;current.updatedAt=Date.now();}state.paused=true;});
-      if(error.outcomeUnknown){const next=this.store.session(id);next.status="recoveryRequired";this.store.saveSession(next);}this.publishQueue(id);return;
+      if (this.shuttingDown || this.storageClosed) return;
+      const changed = queueChanged();
+      const error = hostError(cause);
+      if (!changed) this.store.mutateQueue(id,queue.revision,state=>{const current=state.items.find(value=>value.id===item.id);if(current){delete current.dispatchRequested;current.state=error.outcomeUnknown?"unknown":"failed";current.error=error;current.updatedAt=Date.now();}state.paused=true;});
+      if (error.outcomeUnknown && (opening || !changed)) {
+        const next = this.store.session(id);
+        next.status = "recoveryRequired";
+        this.store.saveSession(next);
+      }
+      if (!changed) this.publishQueue(id);
+      return;
     }
-    if(this.shuttingDown||this.controlBusy.has(id))return;
-    this.store.mutateQueue(id,undefined,state=>{const current=state.items.find(value=>value.id===item.id);if(!current||current.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");current.state="dispatching";current.updatedAt=Date.now();});this.publishQueue(id);
+    if(queueChanged()||this.controlBusy.has(id)||this.bindingBusy.has(id)||!this.queueCanDispatch(this.store.session(id),queue))return;
+    this.store.mutateQueue(id,queue.revision,state=>{const current=state.items.find(value=>value.id===item.id);if(!current||current.state!=="queued")throw new HostError("QUEUE_ITEM_BUSY");delete current.dispatchRequested;current.state="dispatching";current.updatedAt=Date.now();});this.publishQueue(id);
     let result:OperationResult;
     try{
           const live=this.requireLive(id).session;

@@ -2276,6 +2276,81 @@
     "HxQueueRemoveResult": {
       "$ref": "#/$defs/OperationResult"
     },
+    "HxQueueRestoreParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedQueueRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "removeOperationId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "idempotencyKey",
+        "expectedQueueRevision",
+        "itemId",
+        "removeOperationId"
+      ],
+      "additionalProperties": false
+    },
+    "HxQueueRestoreResult": {
+      "$ref": "#/$defs/OperationResult"
+    },
+    "HxQueueSideChatParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedQueueRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "idempotencyKey",
+        "expectedQueueRevision",
+        "itemId"
+      ],
+      "additionalProperties": false
+    },
+    "HxQueueSideChatResult": {
+      "$ref": "#/$defs/OperationResult"
+    },
     "HxQueueReorderParams": {
       "type": "object",
       "properties": {
@@ -3532,6 +3607,14 @@
       "HxQueueRemoveParams",
       "HxQueueRemoveResult"
     ],
+    "hx.queue.restore": [
+      "HxQueueRestoreParams",
+      "HxQueueRestoreResult"
+    ],
+    "hx.queue.sideChat": [
+      "HxQueueSideChatParams",
+      "HxQueueSideChatResult"
+    ],
     "hx.queue.reorder": [
       "HxQueueReorderParams",
       "HxQueueReorderResult"
@@ -3549,6 +3632,10 @@
       "HxQueueResumeResult"
     ],
     "hx.queue.run": [
+      "HxQueueRunParams",
+      "HxQueueRunResult"
+    ],
+    "hx.queue.dispatch": [
       "HxQueueRunParams",
       "HxQueueRunResult"
     ],
