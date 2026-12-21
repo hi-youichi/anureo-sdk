@@ -2063,6 +2063,9 @@
               },
               "label": {
                 "type": "string"
+              },
+              "description": {
+                "type": "string"
               }
             },
             "required": [
@@ -2071,6 +2074,15 @@
             ],
             "additionalProperties": true
           }
+        },
+        "header": {
+          "type": "string"
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "allowOther": {
+          "type": "boolean"
         },
         "secret": {
           "type": "boolean"

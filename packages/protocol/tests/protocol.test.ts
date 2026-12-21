@@ -178,6 +178,28 @@ describe('interactions and private payload projection', () => {
     expect(validateInteractionResponse(request, { kind: 'userInput', answers: { choice: ['a', 'other'] } })).toBe(false)
     expect(validateInteractionResponse(request, { kind: 'userInput', answers: { choice: ['a', 1] } })).toBe(false)
   })
+  test('allowOther accepts non-empty free text alongside offered IDs; multiple:false rejects arrays', () => {
+    const options = [{ id: 'o0', label: 'A', description: 'First' }, { id: 'o1', label: 'B' }]
+    const single: InteractionRequested = {
+      interactionId: 'single', kind: 'userInput',
+      questions: [{ id: 'q0', prompt: 'Choose', header: 'Pick', multiple: false, allowOther: true, options }],
+    }
+    expect(validateInteractionResponse(single, { kind: 'userInput', answers: { q0: 'o1' } })).toBe(true)
+    expect(validateInteractionResponse(single, { kind: 'userInput', answers: { q0: 'something else' } })).toBe(true)
+    expect(validateInteractionResponse(single, { kind: 'userInput', answers: { q0: '   ' } })).toBe(false)
+    expect(validateInteractionResponse(single, { kind: 'userInput', answers: { q0: ['o0'] } })).toBe(false)
+    const multi: InteractionRequested = {
+      interactionId: 'multi', kind: 'userInput',
+      questions: [{ id: 'q0', prompt: 'Choose', multiple: true, allowOther: true, options }],
+    }
+    expect(validateInteractionResponse(multi, { kind: 'userInput', answers: { q0: ['o0', 'custom'] } })).toBe(true)
+    expect(validateInteractionResponse(multi, { kind: 'userInput', answers: { q0: ['o0', ''] } })).toBe(false)
+    expect(validateInteractionResponse(multi, { kind: 'userInput', answers: { q0: [1] } })).toBe(false)
+    const closed: InteractionRequested = {
+      interactionId: 'closed', kind: 'userInput', questions: [{ id: 'q0', prompt: 'Choose', options }],
+    }
+    expect(validateInteractionResponse(closed, { kind: 'userInput', answers: { q0: 'custom' } })).toBe(false)
+  })
   test('required question answers must be own properties', () => {
     const request: InteractionRequested = {
       interactionId: 'questions', kind: 'userInput', questions: [{ id: 'constructor', prompt: 'Answer' }],

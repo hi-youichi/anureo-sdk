@@ -316,6 +316,12 @@ describe('native interactions', () => {
       expectedResult: { answers: { q: { answers: ['A'] } } },
     },
     {
+      scenario: 'questions-rich',
+      response: { kind: 'userInput', answers: { q: 'my own answer' } },
+      nativeRequestId: 'server-request',
+      expectedResult: { answers: { q: { answers: ['my own answer'] } } },
+    },
+    {
       scenario: 'elicitation',
       response: { kind: 'elicitation', action: 'cancel' },
       nativeRequestId: 'server-request',
@@ -341,6 +347,17 @@ describe('native interactions', () => {
     expect(reply).toBeDefined()
     expect(s.events.filter(event => event.type === 'interaction/resolved')).toHaveLength(1)
     expect(reply?.result).toEqual(expectedResult)
+  })
+  /** Native header, option descriptions and isOther survive projection so clients can render the question faithfully. */
+  test('request_user_input keeps header, option descriptions and free-text permission', async () => {
+    const s = await setup({ scenario: 'questions-rich' }); await s.session.submit(start)
+    await s.waitFor(() => s.events.some(event => event.type === 'interaction/requested'))
+    const request = s.events.find(event => event.type === 'interaction/requested')
+    if (request?.type !== 'interaction/requested' || request.payload.kind !== 'userInput') throw new Error('Missing userInput request')
+    expect(request.payload.questions).toEqual([{
+      id: 'q', prompt: 'Choose', header: 'Pick', secret: false, multiple: false, allowOther: true,
+      options: [{ id: '0', label: 'A', description: 'First' }, { id: '1', label: 'B', description: 'Second' }],
+    }])
   })
   /** Run the fake future-method case through completion: rejecting an unknown request must never expose an approval surface. */
   test('unknown native request receives method-not-found, never approval', async () => {
