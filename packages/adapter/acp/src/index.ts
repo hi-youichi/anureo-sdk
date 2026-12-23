@@ -2,7 +2,7 @@
 export { AcpAdapter, AcpBackendSession, createAcpAdapter } from './adapter';
 export { createAntigravityAcpAdapter, type AntigravityAcpOptions } from './antigravity';
 export { createDshAcpAdapter, type DshAcpOptions } from './dsh';
-export { createGrokBuildAcpAdapter, type GrokBuildAcpAdapter, type GrokBuildAcpOptions } from './grok-build';
+export { createGrokBuildAcpAdapter, type GrokBuildAcpAdapter, type GrokBuildAcpOptions, type GrokSideAnswer } from './grok-build';
 export type { GrokQueueCommand, GrokQueueCommandResult, GrokQueueEntry, GrokQueueSnapshot } from './grok-events';
 export type { GrokBackgroundTask, GrokBackgroundTaskStopReceipt } from './grok-tasks';
 export type { GrokSubagent, GrokSubagentCancelReceipt, GrokSubagentMessageReceipt } from './grok-subagents';

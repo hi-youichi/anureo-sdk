@@ -160,6 +160,8 @@ Use `adapter.readCommands(session.id)` for the attached Grok session's slash com
 
 `adapter.requestRecap(session.id)` queues a native recap. Listen for the `x-anureo/grok-recap` extension event with method `recap/completed` to receive the summary. `adapter.suggestNextPrompt(session.id)` requests an optional next-prompt suggestion from Grok.
 
+Use `adapter.askSideQuestion(session.id, question)` to ask a text question in a live Grok session, including while its main turn is running. The call resolves to the separate answer and includes `forkId` when Grok supplies it.
+
 ## Google Antigravity
 
 Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from

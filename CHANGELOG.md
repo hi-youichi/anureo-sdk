@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.41] - 2026-12-24
+
+- Ask Grok text side questions during a live session, including during an active main turn.
+
 ## [0.3.40] - 2026-12-24
 
 - Request Grok Build recaps and next-prompt suggestions. Use the native transition when restoring automatic titles.

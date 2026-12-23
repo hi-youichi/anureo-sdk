@@ -3063,6 +3063,67 @@
       ],
       "additionalProperties": false
     },
+    "HxGrokSideQuestionParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedTurnId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "HxGrokSideQuestionResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "answer"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "HxNativeRecapStartResult": {
       "allOf": [
         {
@@ -5728,6 +5789,10 @@
     "hx.nativeWorkflows.list": [
       "HxSessionGetParams",
       "HxNativeWorkflowsListResult"
+    ],
+    "hx.session.nativeSideQuestion": [
+      "HxGrokSideQuestionParams",
+      "HxGrokSideQuestionResult"
     ],
     "hx.session.nativeRecap.start": [
       "HxSessionOpenParams",

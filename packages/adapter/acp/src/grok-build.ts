@@ -27,7 +27,13 @@ const GROK_PROMPT_HISTORY_EXTENSION = { name: 'x-anureo/grok-prompt-history', ve
 const GROK_TITLE_EXTENSION = { name: 'x-anureo/grok-session-title', version: '1', method: '_x.ai/session/rename' } as const;
 const GROK_RECAP_EXTENSION = { name: 'x-anureo/grok-recap', version: '1', method: '_x.ai/recap' } as const;
 const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestion', version: '1', method: '_x.ai/suggestPrompt' } as const;
-const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION] as const;
+const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
+const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION] as const;
+
+export interface GrokSideAnswer {
+  answer: string;
+  forkId?: string;
+}
 
 /** Configure the Grok Build command, session metadata and approval policy alongside ACP's host ports and transport options. */
 export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' | 'args' | 'authenticate' | 'sessionMeta'> {
@@ -278,6 +284,16 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       throw new HarnessSdkError('GROK_SUGGEST_PROMPT_BAD_RESPONSE');
     }
     return { suggestion };
+  }
+
+  async askSideQuestion(sessionId: string, question: string): Promise<GrokSideAnswer> {
+    const session = this.liveSession(sessionId);
+    if (!question.trim()) throw new HarnessSdkError('INVALID_PARAMS');
+    const reply = record(await this.readSessionDetails(session, GROK_SIDE_QUESTION_EXTENSION, { question }));
+    const result = record(reply.result ?? reply);
+    if (typeof result.answer !== 'string' || !result.answer.trim()) throw new HarnessSdkError('GROK_SIDE_QUESTION_BAD_RESPONSE');
+    const forkId = typeof result.forkId === 'string' && result.forkId ? result.forkId : undefined;
+    return { answer: result.answer, ...(forkId ? { forkId } : {}) };
   }
 
   /** Change skill visibility by name in this Grok runtime's configuration. */
