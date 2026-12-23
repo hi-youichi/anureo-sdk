@@ -52,9 +52,8 @@ export function grokWorktreeRepository(reply: unknown, checkout: string): string
   return resolve(root);
 }
 
-function worktree(raw: unknown, repository: string): GrokNativeWorktree | undefined {
-  const row = record(raw), source = label(row.source_repo);
-  if (!source || !isAbsolute(source) || relative(repository, resolve(source))) return;
+function worktree(raw: unknown): GrokNativeWorktree {
+  const row = record(raw);
   const id = label(row.id), path = label(row.path), kind = label(row.kind), mode = label(row.creation_mode), status = label(row.status);
   if (!id || !path || !isAbsolute(path) || !kind || !mode || !status) throw new HarnessSdkError('GROK_WORKTREE_BAD_RESPONSE');
   const name = label(record(row.metadata).label) ?? basename(path);
@@ -67,15 +66,45 @@ function worktree(raw: unknown, repository: string): GrokNativeWorktree | undefi
   };
 }
 
-export function grokNativeWorktrees(reply: unknown, repository: string): GrokNativeWorktree[] {
+export function grokNativeWorktrees(reply: unknown, repository: string, linkedCheckouts: string[] = []): GrokNativeWorktree[] {
   const rows = unwrap(reply);
   if (!Array.isArray(rows)) throw new HarnessSdkError('GROK_WORKTREE_BAD_RESPONSE');
-  return rows.flatMap(row => worktree(row, repository) ?? []);
+  const pathKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+  const root = pathKey(repository), linked = new Set(linkedCheckouts.map(pathKey));
+  const bySource = new Map<string, unknown[]>();
+  for (const row of rows) {
+    const source = label(record(row).source_repo);
+    if (!source || !isAbsolute(source)) continue;
+    const data = record(row), checkout = label(data.path);
+    // The native registry deletes source records on removal. A surviving Git fork
+    // remains owned when Git still lists it as a linked checkout of this repository.
+    const isLinkedFork = data.kind === 'fork' && checkout && isAbsolute(checkout) && linked.has(pathKey(checkout));
+    const key = isLinkedFork ? root : pathKey(source), bucket = bySource.get(key);
+    if (bucket) bucket.push(row);
+    else bySource.set(key, [row]);
+  }
+  // Grok files a fork under its immediate source checkout. Traverse that registry
+  // relationship from the project root so unrelated repositories never enter the result.
+  const visited = new Set<string>(), selected = new Set<string>();
+  const pending = [root], result: GrokNativeWorktree[] = [];
+  for (const source of pending) {
+    if (visited.has(source)) continue;
+    visited.add(source);
+    for (const row of bySource.get(source) ?? []) {
+      const item = worktree(row);
+      const key = pathKey(item.path);
+      if (selected.has(item.id) || key === root) continue;
+      selected.add(item.id);
+      result.push(item);
+      pending.push(key);
+    }
+  }
+  return result;
 }
 
-export function grokNativeWorktree(reply: unknown, repository: string, expectedId: string): GrokNativeWorktree {
-  const item = worktree(unwrap(reply), repository);
-  if (!item || item.id !== expectedId) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+export function grokNativeWorktree(reply: unknown, registered: GrokNativeWorktree): GrokNativeWorktree {
+  const item = worktree(unwrap(reply));
+  if (item.id !== registered.id || relative(registered.path, item.path)) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
   return item;
 }
 
@@ -91,17 +120,21 @@ export function grokWorktreeStore(pathReply: unknown, statsReply: unknown): Grok
 
 export const GROK_WORKTREE_WRITES = {
   create: { name: 'x-anureo/grok-worktree-create', version: '1', method: '_x.ai/git/worktree/create' },
+  fork: { name: 'x-anureo/grok-worktree-fork', version: '1', method: '_x.ai/git/worktree/create_from_worktree' },
+  forkSync: { name: 'x-anureo/grok-worktree-fork-sync', version: '1', method: '_x.ai/git/worktree/create_from_worktree_sync' },
   apply: { name: 'x-anureo/grok-worktree-apply', version: '1', method: '_x.ai/git/worktree/apply' },
   remove: { name: 'x-anureo/grok-worktree-remove', version: '1', method: '_x.ai/git/worktree/remove' },
 } as const;
 
 export type GrokNativeWorktreeCommand =
   | { type: 'create'; name?: string; baseRef?: string }
+  | { type: 'fork'; worktreeId: string; name?: string; copyMode: 'clean' | 'dirty'; baseRef?: string; background?: boolean }
   | { type: 'apply'; worktreeId: string }
   | { type: 'remove'; worktreeId: string; dryRun?: boolean; force?: boolean };
 
 export type GrokNativeWorktreeCommandResult =
   | { type: 'create'; worktree: GrokNativeWorktree }
+  | { type: 'fork'; worktree: GrokNativeWorktree }
   | { type: 'apply'; worktreeId: string; files: string[] }
   | { type: 'remove'; worktreeId: string; removed: boolean; wouldKeep?: boolean; pendingWork?: string };
 
@@ -116,6 +149,19 @@ export function assertGrokWorktreeCreation(reply: unknown, repository: string, p
       || typeof result.sourceGitRoot !== 'string' || relative(resolve(result.sourceGitRoot), repository)) {
     throw grokWorktreeUnconfirmed();
   }
+}
+
+export function grokWorktreeForkPath(reply: unknown, source: string, id: string, background: boolean): string {
+  const result = record(unwrap(reply));
+  const path = label(result.worktreePath), sourceRoot = label(result.sourceGitRoot);
+  const matches = background ? result.status === 'creating' && result.sessionId === id
+    : result.status === 'created' && result.newSessionId === id;
+  if (!matches || !path || !isAbsolute(path) || !relative(source, path)
+      || !sourceRoot || !isAbsolute(sourceRoot) || relative(source, sourceRoot)) {
+    if (!background && result.status === 'exists') throw new HarnessSdkError('GROK_WORKTREE_NAME_CONFLICT');
+    throw grokWorktreeUnconfirmed();
+  }
+  return resolve(path);
 }
 
 export function grokWorktreeApplyReceipt(reply: unknown, repository: string): string[] {

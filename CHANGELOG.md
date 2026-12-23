@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.53] - 2026-12-24
+
+- Copy native Grok worktrees synchronously or in the background, including clean and dirty copies and nested forks. Retain Git-linked forks after source removal and keep background worktree status independent of ACP conversation identity.
+
 ## [0.3.52] - 2026-12-24
 
 - Create, apply, preview removal of, and remove native Grok worktrees with source-repository scoping and active-checkout protection.

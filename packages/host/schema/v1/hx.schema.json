@@ -3088,6 +3088,42 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "fork"
+            },
+            "worktreeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+            },
+            "copyMode": {
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "baseRef": {
+              "type": "string",
+              "minLength": 1
+            },
+            "background": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "worktreeId",
+            "copyMode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "apply"
             },
             "worktreeId": {
@@ -3166,6 +3202,22 @@
           "properties": {
             "type": {
               "const": "create"
+            },
+            "worktree": {
+              "$ref": "#/$defs/HxNativeWorktree"
+            }
+          },
+          "required": [
+            "type",
+            "worktree"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "fork"
             },
             "worktree": {
               "$ref": "#/$defs/HxNativeWorktree"

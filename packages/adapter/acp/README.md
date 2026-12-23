@@ -178,6 +178,8 @@ Use `listNativeWorktrees` and `showNativeWorktree` from a repository-root Grok s
 
 Use `applyNativeWorktreeCommand` with a local Grok session rooted at the source repository to create a sibling checkout, apply a native checkout’s changes, or preview and remove a checkout. Creation waits for the registry to report the requested checkout as usable.
 
+Use the `fork` command to copy a native worktree with a clean checkout or its uncommitted edits. Clean copies can specify a Git ref. The `background` option starts Grok's asynchronous copy and still returns only after the new checkout is ready. Linked copies remain visible from the project after their source checkout is gone.
+
 Read Grok's configured extensions with `adapter.listHooks(session.id)` and `adapter.listPlugins(session.id)`. Set a known entry's state with `setHookEnabled` or `setPluginEnabled`, and reload the catalog with `reloadHooks` or `reloadPlugins`. Changes apply to the runtime's Grok configuration. Successful mutations return the refreshed catalog and any required follow-up action.
 
 Use `adapter.askSideQuestion(session.id, question)` to ask a text question in a live Grok session, including while its main turn is running. The call resolves to the separate answer and includes `forkId` when Grok supplies it. Call `adapter.promoteSideQuestion(session.id, forkId, title)` on the same live session to persist that conversation and obtain its native session reference. Grok Build 2.0.15 holds the promoted conversation until the originating ACP process exits. Dispose that client before opening the promoted conversation through a new client.
