@@ -8,6 +8,7 @@ import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { realpathSync } from "node:fs";
+import { realpath as workspaceRealPath } from "node:fs/promises";
 import path from "node:path";
 import { SecretRedactor,type Client,type Session } from "@anureo/sdk";
 import { HarnessSdkError } from "@anureo/sdk";
@@ -21,7 +22,7 @@ import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalC
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
 import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeHunkSelectionReviewParams, HxNativeHunkSelectionReviewReceipt, HxNativeHunkSummary, HxNativeTrackedFileContents, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
 import type { HxNativeGitStatus, HxNativeGitInfo, HxNativeGitFile, HxNativeGitDiff, HxNativeGitDiffParams, HxNativeGitFileCommand, HxNativeGitFileCommandReceipt, HxNativeGitRepositoryCommand, HxNativeGitRepositoryCommandReceipt } from './legacy-protocol';
-import type { HxNativeWorktree, HxNativeWorktreeStore } from './legacy-protocol';
+import type { HxNativeWorktree, HxNativeWorktreeStore, HxNativeWorktreeCommand, HxNativeWorktreeCommandReceipt } from './legacy-protocol';
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -49,6 +50,7 @@ export interface RuntimeRegistration {
     list:(client:Client,sessionId:string,includeAll:boolean)=>Promise<HxNativeWorktree[]>;
     show:(client:Client,sessionId:string,worktreeId:string)=>Promise<HxNativeWorktree>;
     store:(client:Client,sessionId:string)=>Promise<HxNativeWorktreeStore>;
+    command?:(client:Client,sessionId:string,command:HxNativeWorktreeCommand)=>Promise<HxNativeWorktreeCommandReceipt>;
   };
   nativeGit?: {
     status:(client:Client,sessionId:string)=>Promise<HxNativeGitStatus>;
@@ -195,7 +197,8 @@ const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nat
 const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
 const nativeGitCommand="hx.nativeGit.command";
 const nativeGitRepositoryCommand="hx.nativeGit.repositoryCommand";
-const nativeGitWrites=new Set<HxMethod>([nativeGitCommand,nativeGitRepositoryCommand]);
+const nativeWorktreeCommand="hx.nativeWorktrees.command";
+const nativeGitWrites=new Set<HxMethod>([nativeGitCommand,nativeGitRepositoryCommand,nativeWorktreeCommand]);
 const nativeHunkReview="hx.nativeHunks.review";
 const nativeHunkSelectionReview="hx.nativeHunks.reviewSelection";
 const nativeHunkWrites=new Set<HxMethod>([nativeHunkReview,nativeHunkSelectionReview]);
@@ -530,7 +533,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-grok-git-repository-v1","native-worktrees-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-grok-git-repository-v1","native-worktrees-v1","native-worktree-commands-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -613,14 +616,20 @@ export class HarnessHost {
         if(field==="store")await this.runtimeAdministration(this.principal(connection));
         const data=field==="worktrees"?await port.list(live.client,record.id,p.includeAll===true)
           :field==="worktree"?await port.show(live.client,record.id,str(p,"worktreeId")):await port.store(live.client,record.id);
-        await this.authorizedSession(connection,p,"viewer");
+        const current=await this.authorizedSession(connection,p,"viewer");
         if(field==="store")await this.runtimeAdministration(this.principal(connection));
+        const canManage=field==="worktrees"&&!!port.command&&!current.archived&&!current.managed&&!current.permissionDowngrade&&
+          current.workspaceBinding?.kind!=="worktree"&&current.status!=="recoveryRequired"&&
+          await this.authorizedSession(connection,p,"maintainer").then(()=>true,cause=>{
+            if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+            throw cause;
+          });
         const canReadStore=field==="worktrees"&&await this.runtimeAdministration(this.principal(connection)).then(()=>true,cause=>{
           if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
           throw cause;
         });
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
-        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data,...(field==="worktrees"?{canReadStore}:{})});
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data,...(field==="worktrees"?{canReadStore,canManage}:{})});
       }
       case "hx.nativeGit.status":case "hx.nativeGit.info":case "hx.nativeGit.file":case "hx.nativeGit.diff":{
         const live=this.requireLive(record.id),port=live.registration.nativeGit;
@@ -1190,6 +1199,24 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case nativeWorktreeCommand:{
+        const live=this.requireLive(id),port=live.registration.nativeWorktrees;
+        if(!port?.command)throw new HostError("CAPABILITY_UNSUPPORTED");
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const command=p.command as HxNativeWorktreeCommand;
+        if(command.type==="remove"&&!command.dryRun||command.type==="apply"){
+          const chosen=await port.show(live.client,id,command.worktreeId);
+          const checkout=await workspaceRealPath(chosen.path).catch(()=>path.resolve(chosen.path));
+          for(const [candidate] of this.live){
+            const attached=this.store.session(candidate);
+            const cwd=await workspaceRealPath(attached.cwd).catch(()=>path.resolve(attached.cwd));
+            const location=path.relative(checkout,cwd);
+            if(!path.isAbsolute(location)&&location!==".."&&!location.startsWith(".."+path.sep))throw new HostError("SESSION_BUSY");
+          }
+        }
+        if(this.live.get(id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return port.command(live.client,id,command);
+      }
       case nativeGitRepositoryCommand:{
         const live=this.requireLive(id),port=live.registration.nativeGit;
         if(!port?.repositoryCommand)throw new HostError("CAPABILITY_UNSUPPORTED");

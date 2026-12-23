@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.52] - 2026-12-24
+
+- Create, apply, preview removal of, and remove native Grok worktrees with source-repository scoping and active-checkout protection.
+
 ## [0.3.51] - 2026-12-24
 
 - Read native Grok worktree catalogs and details scoped to the current source repository. Expose worktree registry diagnostics to Host runtime administrators.

@@ -2961,6 +2961,9 @@
         },
         "canReadStore": {
           "type": "boolean"
+        },
+        "canManage": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3058,6 +3061,193 @@
         "store"
       ],
       "additionalProperties": false
+    },
+    "HxNativeWorktreeCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "create"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+            },
+            "baseRef": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "apply"
+            },
+            "worktreeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "type",
+            "worktreeId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "remove"
+            },
+            "worktreeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "dryRun": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "worktreeId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeWorktreeCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeWorktreeCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorktreeCommandReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "create"
+            },
+            "worktree": {
+              "$ref": "#/$defs/HxNativeWorktree"
+            }
+          },
+          "required": [
+            "type",
+            "worktree"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "apply"
+            },
+            "worktreeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "type",
+            "worktreeId",
+            "files"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "remove"
+            },
+            "worktreeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "removed": {
+              "type": "boolean"
+            },
+            "wouldKeep": {
+              "type": "boolean"
+            },
+            "pendingWork": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "worktreeId",
+            "removed"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeWorktreeCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeWorktreeCommandReceipt"
+            }
+          }
+        }
+      ]
     },
     "HxNativeGitChange": {
       "type": "object",
@@ -7804,6 +7994,10 @@
     "hx.nativeWorktrees.store": [
       "HxSessionGetParams",
       "HxNativeWorktreeStoreResult"
+    ],
+    "hx.nativeWorktrees.command": [
+      "HxNativeWorktreeCommandParams",
+      "HxNativeWorktreeCommandResult"
     ],
     "hx.nativeGit.status": [
       "HxSessionGetParams",
