@@ -21,6 +21,7 @@ import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalC
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
 import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeHunkSelectionReviewParams, HxNativeHunkSelectionReviewReceipt, HxNativeHunkSummary, HxNativeTrackedFileContents, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
 import type { HxNativeGitStatus, HxNativeGitInfo, HxNativeGitFile, HxNativeGitDiff, HxNativeGitDiffParams, HxNativeGitFileCommand, HxNativeGitFileCommandReceipt, HxNativeGitRepositoryCommand, HxNativeGitRepositoryCommandReceipt } from './legacy-protocol';
+import type { HxNativeWorktree, HxNativeWorktreeStore } from './legacy-protocol';
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -44,6 +45,11 @@ export interface RuntimeRegistration {
   suggestNativePrompt?:(client:Client,sessionId:string)=>Promise<{suggestion:string|null}>;
   askNativeSideQuestion?:(client:Client,sessionId:string,question:string)=>Promise<{answer:string;forkId?:string}>;
   promoteNativeSideQuestion?:(client:Client,sessionId:string,forkId:string,title:string)=>Promise<NonNullable<SessionBinding['nativeRef']>>;
+  nativeWorktrees?: {
+    list:(client:Client,sessionId:string,includeAll:boolean)=>Promise<HxNativeWorktree[]>;
+    show:(client:Client,sessionId:string,worktreeId:string)=>Promise<HxNativeWorktree>;
+    store:(client:Client,sessionId:string)=>Promise<HxNativeWorktreeStore>;
+  };
   nativeGit?: {
     status:(client:Client,sessionId:string)=>Promise<HxNativeGitStatus>;
     info:(client:Client,sessionId:string)=>Promise<HxNativeGitInfo>;
@@ -524,7 +530,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-grok-git-repository-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-grok-git-repository-v1","native-worktrees-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -599,6 +605,22 @@ export class HarnessHost {
         await this.authorizedSession(connection,p,"viewer");
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
         return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
+      }
+      case "hx.nativeWorktrees.list":case "hx.nativeWorktrees.show":case "hx.nativeWorktrees.store":{
+        const live=this.requireLive(record.id),port=live.registration.nativeWorktrees;
+        if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const field=method==="hx.nativeWorktrees.list"?"worktrees":method==="hx.nativeWorktrees.show"?"worktree":"store";
+        if(field==="store")await this.runtimeAdministration(this.principal(connection));
+        const data=field==="worktrees"?await port.list(live.client,record.id,p.includeAll===true)
+          :field==="worktree"?await port.show(live.client,record.id,str(p,"worktreeId")):await port.store(live.client,record.id);
+        await this.authorizedSession(connection,p,"viewer");
+        if(field==="store")await this.runtimeAdministration(this.principal(connection));
+        const canReadStore=field==="worktrees"&&await this.runtimeAdministration(this.principal(connection)).then(()=>true,cause=>{
+          if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+          throw cause;
+        });
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data,...(field==="worktrees"?{canReadStore}:{})});
       }
       case "hx.nativeGit.status":case "hx.nativeGit.info":case "hx.nativeGit.file":case "hx.nativeGit.diff":{
         const live=this.requireLive(record.id),port=live.registration.nativeGit;

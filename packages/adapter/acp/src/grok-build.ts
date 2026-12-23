@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { ClientApp } from '@agentclientprotocol/sdk';
 import type { CompactStartParams, HistoryPage, HistoryReadParams, InitializeParams, InitializeResult, JsonObject, MaintenanceResult, RevertResult, SessionOpenParams, SessionRevertParams } from '@anureo/protocol';
 import { HarnessSdkError, waitForRequest, type BackendSession, type SessionEventSink } from '@anureo/sdk';
@@ -39,6 +39,11 @@ import {
   grokGitRoot, grokGitStatus, grokGitFile, grokGitDiff, grokGitInfo,
   type GrokGitStatus, type GrokGitInfo, type GrokGitFile, type GrokGitDiff, type GrokGitFileVersion, type GrokGitDiffTarget, type GrokGitFileCommand, type GrokGitFileCommandResult, type GrokGitRepositoryCommand, type GrokGitRepositoryCommandResult,
 } from './grok-git';
+import {
+  GROK_WORKTREE_LIST, GROK_WORKTREE_SHOW, GROK_WORKTREE_DB_PATH, GROK_WORKTREE_DB_STATS, GROK_WORKTREE_READERS,
+  grokWorktreeRepository, grokNativeWorktrees, grokNativeWorktree, grokWorktreeStore,
+  type GrokNativeWorktree, type GrokWorktreeStoreInfo,
+} from './grok-worktrees';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -155,7 +160,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
-    for (const { name, version } of [...GROK_LIVE_EXTENSIONS, ...GROK_GIT_EXTENSIONS, ...(this.hunkTracking ? GROK_HUNK_EXTENSIONS : [])]) {
+    for (const { name, version } of [...GROK_LIVE_EXTENSIONS, ...GROK_GIT_EXTENSIONS, ...GROK_WORKTREE_READERS, ...(this.hunkTracking ? GROK_HUNK_EXTENSIONS : [])]) {
       if (this.unavailableLiveExtensions.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
@@ -387,6 +392,41 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     }
   }
 
+
+
+  async listNativeWorktrees(sessionId: string, includeAll = false): Promise<GrokNativeWorktree[]> {
+    const session = this.liveSession(sessionId);
+    const repo = await this.nativeWorktreeRepository(session);
+    return this.readNativeWorktrees(session, repo, includeAll);
+  }
+
+  async showNativeWorktree(sessionId: string, id: string): Promise<GrokNativeWorktree> {
+    const session = this.liveSession(sessionId);
+    const repo = await this.nativeWorktreeRepository(session);
+    if (!(await this.readNativeWorktrees(session, repo, true)).some(tree => tree.id === id)) {
+      throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    }
+    return grokNativeWorktree(await this.readSessionDetails(session, GROK_WORKTREE_SHOW, { idOrPath: id }), repo, id);
+  }
+
+  async readNativeWorktreeStore(sessionId: string): Promise<GrokWorktreeStoreInfo> {
+    const session = this.liveSession(sessionId);
+    const [path, stats] = await Promise.all([
+      this.readSessionDetails(session, GROK_WORKTREE_DB_PATH), this.readSessionDetails(session, GROK_WORKTREE_DB_STATS),
+    ]);
+    return grokWorktreeStore(path, stats);
+  }
+
+  private async nativeWorktreeRepository(session: AcpBackendSession): Promise<string> {
+    const root = await this.readGitRoot(session);
+    if (relative(root, resolve(session.cwd))) throw new HarnessSdkError('GROK_GIT_REPOSITORY_SCOPE_REQUIRED');
+    return grokWorktreeRepository(await this.readSessionDetails(session, GROK_GIT_STATUS, { gitRoot: root }), root);
+  }
+
+  private async readNativeWorktrees(session: AcpBackendSession, repository: string, includeAll: boolean): Promise<GrokNativeWorktree[]> {
+    const reply = await this.readSessionDetails(session, GROK_WORKTREE_LIST, { repo: basename(repository), includeAll });
+    return grokNativeWorktrees(reply, repository);
+  }
 
   async readGitStatus(sessionId: string): Promise<GrokGitStatus> {
     const session = this.liveSession(sessionId), root = await this.readGitRoot(session);
@@ -819,7 +859,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return after;
   }
 
-  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number] | typeof GROK_HUNK_EXTENSIONS[number] | typeof GROK_GIT_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number] | typeof GROK_HUNK_EXTENSIONS[number] | typeof GROK_GIT_EXTENSIONS[number] | typeof GROK_WORKTREE_READERS[number], options?: JsonObject): Promise<unknown> {
     if (this.unavailableLiveExtensions.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     try {
       const reply = await this.call(extension.method, { ...options, sessionId: session.nativeId });

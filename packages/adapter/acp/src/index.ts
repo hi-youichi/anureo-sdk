@@ -12,6 +12,7 @@ export type { GrokForegroundShell, GrokShellBackgroundResult } from './grok-term
 export type { GrokSessionUsage, GrokUsageTotals } from './grok-usage';
 export type { GrokHunkTrackingMode, GrokTrackedFile, GrokTrackedHunk, GrokTrackedSummary, GrokTrackedFileContents, GrokTrackedContent, GrokHunkSelection } from './grok-hunks';
 export type { GrokGitStatus, GrokGitInfo, GrokGitBranch, GrokGitChange, GrokGitFile, GrokGitFileVersion, GrokGitDiffTarget, GrokGitDiff, GrokGitFileCommand, GrokGitFileCommandResult, GrokGitRepositoryCommand, GrokGitRepositoryCommandResult } from './grok-git';
+export type { GrokNativeWorktree, GrokWorktreeStoreInfo } from './grok-worktrees';
 export type { GrokCommand, GrokCommandCatalog, GrokSessionInfo, GrokSessionContext, GrokWorkspaceSession, GrokWorkspaceSessionPage, GrokWorkspaceSessionSearchPage } from './grok-session-details';
 export type { GrokSkillDescriptor, GrokWorkflowDescriptor, GrokHookDescriptor, GrokHooksCatalog, GrokPluginDescriptor, GrokExtensionActionReceipt } from './grok-extensions-catalog';
 export type {
