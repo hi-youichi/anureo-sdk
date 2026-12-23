@@ -10,7 +10,7 @@ import { validateHxResult } from "./legacy-protocol";
 import { HostError } from "./errors";
 import { publicQueue,queuePending,type StoredQueueState,type StoredQueueItem } from "./queue";
 
-export type SessionRecord=PublicSession&{inlineSubagents?:import("./subagents").StoredInlineSubagent[];nativeSubagents?:import("./subagents").StoredSubagent[];fallbackTitle?:string;nativeTitle?:string|null;binding:SessionBinding;stagedSideChat?:true;sharedWorktreeOwnerId?:string;instructions?:string;mcpServers?:McpServer[];goal?:GoalState;workspaceBinding?:import("./workspaces").WorkspaceBinding;admissionRef?:string;uncertainRuntimeConfigIds?:string[];permissionMode?:string;permissionDowngrade?:{config:JsonObject;permissionMode?:string;key:string;principalId:string;state:"pending"|"failed";error?:string}};
+export type SessionRecord=PublicSession&{inlineSubagents?:import("./subagents").StoredInlineSubagent[];nativeSubagents?:import("./subagents").StoredSubagent[];fallbackTitle?:string;nativeTitle?:string|null;binding:SessionBinding;stagedSideChat?:true;nativeSideQuestionSource?:{sessionId:string;bindingGeneration:number};sharedWorktreeOwnerId?:string;instructions?:string;mcpServers?:McpServer[];goal?:GoalState;workspaceBinding?:import("./workspaces").WorkspaceBinding;admissionRef?:string;uncertainRuntimeConfigIds?:string[];permissionMode?:string;permissionDowngrade?:{config:JsonObject;permissionMode?:string;key:string;principalId:string;state:"pending"|"failed";error?:string}};
 export interface PrivateAnswerHint {length:number;first:string;last:string;digest:string;scope?:string}
 interface OperationRow {id:string;principal_id:string;method:string;target:string;idempotency_key:string;request_digest:string;phase:string;state:string;session_id:string|null;turn_id:string|null;result_json:string}
 function canonical(value:unknown):string {
@@ -127,6 +127,12 @@ export class SqliteHostStore {
     this.db.query("INSERT INTO hx_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(`private:${sessionId}`,JSON.stringify(hints));
     this.privateHints.set(sessionId,hints);
   }
+  adoptNativeSideQuestion(sourceId:string,child:SessionRecord):void {
+    this.db.transaction(()=>{
+      this.saveSession(child);
+      this.inheritPrivate(sourceId,child.id);
+    })();
+  }
   inheritPrivate(source:string,target:string):void {
     const hints=this.answerHints(source).map(h=>({...h,scope:h.scope??source}));
     if(!hints.length)return;
@@ -176,7 +182,7 @@ export class SqliteHostStore {
     return !!this.db.query("SELECT 1 FROM hx_sessions WHERE project_id=? AND json_extract(record_json,'$.workspaceBinding.worktreeId')=? AND json_type(record_json,'$.sharedWorktreeOwnerId') IS NOT NULL AND COALESCE(json_extract(record_json,'$.archived'),0)=0 LIMIT 1").get(projectId,worktreeId);
   }
   publicSession(id:string):PublicSession {
-    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,backgroundTaskCount,stagedSideChat,sharedWorktreeOwnerId,...session}=this.session(id);
+    const {inlineSubagents,nativeSubagents,binding,instructions,mcpServers,fallbackTitle,nativeTitle,workspaceBinding,admissionRef,uncertainRuntimeConfigIds,permissionDowngrade,permissionMode,backgroundTaskCount,stagedSideChat,sharedWorktreeOwnerId,nativeSideQuestionSource,...session}=this.session(id);
     const live = session.status === "ready" || session.status === "running";
     return {...session,...(live && backgroundTaskCount !== undefined ? { backgroundTaskCount } : {}),pendingInteractions:this.interactions(id).filter(i=>i.state!=="resolved")};
   }

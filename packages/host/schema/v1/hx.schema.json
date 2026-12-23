@@ -3113,10 +3113,77 @@
                 "answer": {
                   "type": "string",
                   "minLength": 1
+                },
+                "sideQuestionId": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": [
                 "answer"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "HxGrokSideQuestionPromoteParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sideQuestionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "sideQuestionId",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "HxGrokSideQuestionPromoteResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
               ],
               "additionalProperties": false
             }
@@ -5793,6 +5860,10 @@
     "hx.session.nativeSideQuestion": [
       "HxGrokSideQuestionParams",
       "HxGrokSideQuestionResult"
+    ],
+    "hx.session.nativeSideQuestion.promote": [
+      "HxGrokSideQuestionPromoteParams",
+      "HxGrokSideQuestionPromoteResult"
     ],
     "hx.session.nativeRecap.start": [
       "HxSessionOpenParams",

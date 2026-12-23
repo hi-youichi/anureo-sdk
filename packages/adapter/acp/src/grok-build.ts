@@ -28,7 +28,8 @@ const GROK_TITLE_EXTENSION = { name: 'x-anureo/grok-session-title', version: '1'
 const GROK_RECAP_EXTENSION = { name: 'x-anureo/grok-recap', version: '1', method: '_x.ai/recap' } as const;
 const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestion', version: '1', method: '_x.ai/suggestPrompt' } as const;
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
-const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION] as const;
+const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
+const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION] as const;
 
 export interface GrokSideAnswer {
   answer: string;
@@ -132,6 +133,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   private readonly backgroundTasks = new WeakMap<AcpBackendSession, GrokTaskState>();
   private subagentsAvailable = true;
   private subagentMessagingAvailable = true;
+  private readonly sideQuestions = new WeakMap<AcpBackendSession, Map<string, {title:string; receipt:Promise<void>} | null>>();
   private readonly subagents = new WeakMap<AcpBackendSession, Map<string, GrokChild>>();
   private mcpAvailable = true;
   private terminalsAvailable = true;
@@ -293,7 +295,49 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     const result = record(reply.result ?? reply);
     if (typeof result.answer !== 'string' || !result.answer.trim()) throw new HarnessSdkError('GROK_SIDE_QUESTION_BAD_RESPONSE');
     const forkId = typeof result.forkId === 'string' && result.forkId ? result.forkId : undefined;
+    if (forkId) {
+      let questions = this.sideQuestions.get(session);
+      if (!questions) this.sideQuestions.set(session, questions = new Map());
+      if (!questions.has(forkId)) questions.set(forkId, null);
+    }
     return { answer: result.answer, ...(forkId ? { forkId } : {}) };
+  }
+
+  /** Promote a fork returned by a side question on this live parent session. */
+  async promoteSideQuestion(sessionId: string, forkId: string, title: string): Promise<NonNullable<SessionOpenParams['binding']['nativeRef']>> {
+    const session = this.liveSession(sessionId);
+    if (!title.trim()) throw new HarnessSdkError('INVALID_PARAMS');
+    const questions = this.sideQuestions.get(session);
+    const promotion = questions?.get(forkId);
+    if (!questions || promotion === undefined) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (promotion && promotion.title !== title) throw new HarnessSdkError('SIDE_QUESTION_ALREADY_PROMOTED');
+    const promoted = promotion ?? { title, receipt: this.sendSideQuestionPromotion(forkId, title) };
+    if (!promotion) questions.set(forkId, promoted);
+    try { await promoted.receipt; }
+    catch (error) {
+      if (error instanceof HarnessSdkError && !error.outcomeUnknown && questions.get(forkId) === promoted) {
+        questions.set(forkId, null);
+      }
+      throw error;
+    }
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED', 'The parent session closed during promotion', false, true);
+    return { provider: 'acp', value: forkId };
+  }
+
+  private async sendSideQuestionPromotion(forkId: string, title: string): Promise<void> {
+    const { name, method } = GROK_SIDE_QUESTION_PROMOTION;
+    if (this.unavailableLiveExtensions.has(name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    let receipt: unknown;
+    try {
+      // The promotion endpoint addresses the fork itself.
+      receipt = await this.call(method, { sessionId: forkId, title });
+    } catch (error) {
+      await this.withdrawLiveExtension(name, error);
+      throw error;
+    }
+    if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || record(record(receipt).result ?? receipt).success === false) {
+      throw new HarnessSdkError('GROK_SIDE_QUESTION_PROMOTION_UNCONFIRMED', 'Grok did not confirm the side question promotion', false, true);
+    }
   }
 
   /** Change skill visibility by name in this Grok runtime's configuration. */
