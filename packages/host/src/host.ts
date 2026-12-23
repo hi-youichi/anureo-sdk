@@ -19,7 +19,7 @@ import type { HxNativeTask, HxNativeTaskStopReceipt } from "./legacy-protocol";
 import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpCommand, HxNativeMcpReceipt, HxNativeMcpResourceResult } from "./legacy-protocol";
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
-import type { HxNativeSkill, HxNativeWorkflow } from "./legacy-protocol";
+import type { HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -43,6 +43,14 @@ export interface RuntimeRegistration {
   suggestNativePrompt?:(client:Client,sessionId:string)=>Promise<{suggestion:string|null}>;
   askNativeSideQuestion?:(client:Client,sessionId:string,question:string)=>Promise<{answer:string;forkId?:string}>;
   promoteNativeSideQuestion?:(client:Client,sessionId:string,forkId:string,title:string)=>Promise<NonNullable<SessionBinding['nativeRef']>>;
+  nativeHooks?: {
+    list:(client:Client,sessionId:string)=>Promise<HxNativeHooksCatalog>;
+    command:(client:Client,sessionId:string,command:HxNativeHooksCommand)=>Promise<HxNativeHooksReceipt>;
+  };
+  nativePlugins?: {
+    list:(client:Client,sessionId:string)=>Promise<HxNativePluginsCatalog>;
+    command:(client:Client,sessionId:string,command:HxNativePluginsCommand)=>Promise<HxNativePluginsReceipt>;
+  };
   nativeSkills?:{
     list:(client:Client,sessionId:string,refresh:boolean)=>Promise<HxNativeSkill[]>;
     setEnabled:(client:Client,sessionId:string,name:string,enabled:boolean)=>Promise<HxNativeSkill[]>;
@@ -154,7 +162,7 @@ interface Subscription {id:string;sessionId:string;connection:HostConnection;las
 type Values=Record<string,unknown>;
 const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"] as const;
 const subagentWrites=new Set<HxMethod>(["hx.subagents.cancel","hx.subagents.message"]);
-const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeSkills.setEnabled"]);
+const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeHooks.command","hx.nativePlugins.command","hx.nativeSkills.setEnabled"]);
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
 const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
 const nativeSideQuestion="hx.session.nativeSideQuestion";
@@ -488,7 +496,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -563,6 +571,22 @@ export class HarnessHost {
         await this.authorizedSession(connection,p,"viewer");
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
         return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
+      }
+      case "hx.nativeHooks.list":case "hx.nativePlugins.list":{
+        await this.runtimeAdministration(this.principal(connection));
+        const live=this.requireLive(record.id);
+        const port=method==="hx.nativeHooks.list"?live.registration.nativeHooks:live.registration.nativePlugins;
+        if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const catalog=await port.list(live.client,record.id);
+        await this.runtimeAdministration(this.principal(connection));
+        const current=await this.authorizedSession(connection,p,"viewer");
+        const canManage=!current.archived&&!current.managed&&current.status!=="recoveryRequired"&&
+          await this.authorizedSession(connection,p,"maintainer").then(()=>true,cause=>{
+            if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+            throw cause;
+          });
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,catalog,canManage});
       }
       case "hx.nativeSkills.list":{
         await this.runtimeAdministration(this.principal(connection));
@@ -1029,13 +1053,29 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case "hx.nativeHooks.command":case "hx.nativePlugins.command":{
+        const live=this.requireLive(id);
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        // Plugin changes can also reload hooks, including across sessions sharing the runtime configuration.
+        return this.serial("native-extension-settings",async()=>{
+          if(this.live.get(id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+          if(method==="hx.nativeHooks.command"){
+            const port=live.registration.nativeHooks;
+            if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+            return port.command(live.client,id,p.command as HxNativeHooksCommand);
+          }
+          const port=live.registration.nativePlugins;
+          if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+          return port.command(live.client,id,p.command as HxNativePluginsCommand);
+        });
+      }
       case "hx.nativeSkills.setEnabled":{
         const live=this.requireLive(id),port=live.registration.nativeSkills;
         if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
         if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
         const name=str(p,"name"),enabled=p.enabled===true;
         // The runtime home can be shared by multiple Grok adapters.
-        return this.serial("native-skills-runtime-config",async()=>{
+        return this.serial("native-extension-settings",async()=>{
           if(this.live.get(id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
           await port.setEnabled(live.client,id,name,enabled);
           return {name,enabled};

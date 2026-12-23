@@ -160,6 +160,8 @@ Use `adapter.readCommands(session.id)` for the attached Grok session's slash com
 
 `adapter.requestRecap(session.id)` queues a native recap. Listen for the `x-anureo/grok-recap` extension event with method `recap/completed` to receive the summary. `adapter.suggestNextPrompt(session.id)` requests an optional next-prompt suggestion from Grok.
 
+Read Grok's configured extensions with `adapter.listHooks(session.id)` and `adapter.listPlugins(session.id)`. Set a known entry's state with `setHookEnabled` or `setPluginEnabled`, and reload the catalog with `reloadHooks` or `reloadPlugins`. Changes apply to the runtime's Grok configuration. Successful mutations return the refreshed catalog and any required follow-up action.
+
 Use `adapter.askSideQuestion(session.id, question)` to ask a text question in a live Grok session, including while its main turn is running. The call resolves to the separate answer and includes `forkId` when Grok supplies it. Call `adapter.promoteSideQuestion(session.id, forkId, title)` on the same live session to persist that conversation and obtain its native session reference. Grok Build 2.0.15 holds the promoted conversation until the originating ACP process exits. Dispose that client before opening the promoted conversation through a new client.
 
 ## Google Antigravity

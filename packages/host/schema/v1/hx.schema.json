@@ -2872,6 +2872,375 @@
       },
       "additionalProperties": false
     },
+    "HxNativeHook": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handlerType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matcher": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "event",
+        "handlerType",
+        "enabled",
+        "pinned"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativePlugin": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "trusted": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "skillNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "agentNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "enabled",
+        "trusted",
+        "skillNames",
+        "agentNames"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHooksCatalog": {
+      "type": "object",
+      "properties": {
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeHook"
+          }
+        },
+        "projectTrusted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hooks",
+        "projectTrusted"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativePluginsCatalog": {
+      "type": "object",
+      "properties": {
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativePlugin"
+          }
+        }
+      },
+      "required": [
+        "plugins"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHooksListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canManage": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "$ref": "#/$defs/HxNativeHooksCatalog"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canManage",
+        "catalog"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHooksCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setEnabled"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reload"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeHooksCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeHooksCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHooksReceipt": {
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "$ref": "#/$defs/HxNativeHooksCatalog"
+        },
+        "requiresReload": {
+          "type": "boolean"
+        },
+        "requiresRestart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "catalog",
+        "requiresReload",
+        "requiresRestart"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHooksCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeHooksReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativePluginsListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canManage": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "$ref": "#/$defs/HxNativePluginsCatalog"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canManage",
+        "catalog"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativePluginsCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setEnabled"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reload"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativePluginsCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativePluginsCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativePluginsReceipt": {
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "$ref": "#/$defs/HxNativePluginsCatalog"
+        },
+        "requiresReload": {
+          "type": "boolean"
+        },
+        "requiresRestart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "catalog",
+        "requiresReload",
+        "requiresRestart"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativePluginsCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativePluginsReceipt"
+            }
+          }
+        }
+      ]
+    },
     "HxNativeSkill": {
       "type": "object",
       "properties": {
@@ -5848,6 +6217,22 @@
     "hx.nativeSkills.list": [
       "HxNativeSkillsListParams",
       "HxNativeSkillsListResult"
+    ],
+    "hx.nativeHooks.list": [
+      "HxSessionGetParams",
+      "HxNativeHooksListResult"
+    ],
+    "hx.nativeHooks.command": [
+      "HxNativeHooksCommandParams",
+      "HxNativeHooksCommandResult"
+    ],
+    "hx.nativePlugins.list": [
+      "HxSessionGetParams",
+      "HxNativePluginsListResult"
+    ],
+    "hx.nativePlugins.command": [
+      "HxNativePluginsCommandParams",
+      "HxNativePluginsCommandResult"
     ],
     "hx.nativeSkills.setEnabled": [
       "HxNativeSkillSetEnabledParams",

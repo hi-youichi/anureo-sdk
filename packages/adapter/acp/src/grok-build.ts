@@ -15,7 +15,12 @@ import { GROK_MCP_EXTENSION, GrokMcpRegistry, isGrokMcpNotification } from './gr
 import { GROK_TERMINALS_EXTENSION, GrokTerminals, type GrokForegroundShell, type GrokShellBackgroundResult } from './grok-terminals';
 import { GROK_USAGE_EXTENSION, grokSessionUsage, type GrokSessionUsage } from './grok-usage';
 import { GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_SESSION_READERS, grokCommandCatalog, grokSessionInfo, type GrokCommandCatalog, type GrokSessionInfo } from './grok-session-details';
-import { GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, grokSkills, grokWorkflows, type GrokSkillDescriptor, type GrokWorkflowDescriptor } from './grok-extensions-catalog';
+import {
+  GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION,
+  GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION, grokSkills, grokWorkflows, grokHookCatalog,
+  grokPluginCatalog, grokExtensionActionReceipt, type GrokSkillDescriptor, type GrokWorkflowDescriptor,
+  type GrokHooksCatalog, type GrokPluginDescriptor, type GrokExtensionActionReceipt,
+} from './grok-extensions-catalog';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -29,7 +34,7 @@ const GROK_RECAP_EXTENSION = { name: 'x-anureo/grok-recap', version: '1', method
 const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestion', version: '1', method: '_x.ai/suggestPrompt' } as const;
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
 const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
-const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION] as const;
+const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION, GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION] as const;
 
 export interface GrokSideAnswer {
   answer: string;
@@ -338,6 +343,78 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || record(record(receipt).result ?? receipt).success === false) {
       throw new HarnessSdkError('GROK_SIDE_QUESTION_PROMOTION_UNCONFIRMED', 'Grok did not confirm the side question promotion', false, true);
     }
+  }
+
+  async listHooks(sessionId: string): Promise<GrokHooksCatalog> {
+    return grokHookCatalog(await this.readSessionDetails(this.liveSession(sessionId), GROK_HOOKS_EXTENSION));
+  }
+
+  async listPlugins(sessionId: string): Promise<GrokPluginDescriptor[]> {
+    return grokPluginCatalog(await this.readSessionDetails(this.liveSession(sessionId), GROK_PLUGIN_CATALOG_EXTENSION));
+  }
+
+  async setHookEnabled(sessionId: string, name: string, enabled: boolean): Promise<GrokHooksCatalog & GrokExtensionActionReceipt> {
+    const session = this.liveSession(sessionId);
+    const catalog = await this.listHooks(sessionId);
+    const current = catalog.hooks.find(hook => hook.name === name);
+    if (!current) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (current.enabled === enabled) return { ...catalog, requiresReload: false, requiresRestart: false };
+    if (current.pinned) throw new HarnessSdkError('GROK_HOOK_MANAGED');
+    const receipt = await this.changeExtensionSettings(session, GROK_HOOKS_CONTROL_EXTENSION, {
+      type: enabled ? 'enable' : 'disable', hook_name: name,
+    });
+    const after = await this.listHooks(sessionId).catch(() => this.extensionSettingsUnconfirmed());
+    if (!receipt.requiresReload && !receipt.requiresRestart && after.hooks.find(hook => hook.name === name)?.enabled !== enabled) {
+      this.extensionSettingsUnconfirmed();
+    }
+    return { ...after, ...receipt };
+  }
+
+  async setPluginEnabled(sessionId: string, id: string, enabled: boolean): Promise<{ plugins: GrokPluginDescriptor[] } & GrokExtensionActionReceipt> {
+    const session = this.liveSession(sessionId);
+    const plugins = await this.listPlugins(sessionId);
+    const current = plugins.find(plugin => plugin.id === id);
+    if (!current) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (current.enabled === enabled) return { plugins, requiresReload: false, requiresRestart: false };
+    const receipt = await this.changeExtensionSettings(session, GROK_PLUGIN_CONTROL_EXTENSION, {
+      type: enabled ? 'enable' : 'disable', plugin_id: id,
+    });
+    const after = await this.listPlugins(sessionId).catch(() => this.extensionSettingsUnconfirmed());
+    if (!receipt.requiresReload && !receipt.requiresRestart && after.find(plugin => plugin.id === id)?.enabled !== enabled) {
+      this.extensionSettingsUnconfirmed();
+    }
+    return { plugins: after, ...receipt };
+  }
+
+  async reloadHooks(sessionId: string): Promise<GrokHooksCatalog & GrokExtensionActionReceipt> {
+    const session = this.liveSession(sessionId);
+    const receipt = await this.changeExtensionSettings(session, GROK_HOOKS_CONTROL_EXTENSION, { type: 'reload' });
+    const catalog = await this.listHooks(sessionId).catch(() => this.extensionSettingsUnconfirmed());
+    return { ...catalog, ...receipt };
+  }
+
+  async reloadPlugins(sessionId: string): Promise<{ plugins: GrokPluginDescriptor[] } & GrokExtensionActionReceipt> {
+    const session = this.liveSession(sessionId);
+    const receipt = await this.changeExtensionSettings(session, GROK_PLUGIN_CONTROL_EXTENSION, { type: 'reload' });
+    const plugins = await this.listPlugins(sessionId).catch(() => this.extensionSettingsUnconfirmed());
+    return { plugins, ...receipt };
+  }
+
+  private async changeExtensionSettings(
+    session: AcpBackendSession,
+    extension: typeof GROK_HOOKS_CONTROL_EXTENSION | typeof GROK_PLUGIN_CONTROL_EXTENSION,
+    action: JsonObject,
+  ): Promise<GrokExtensionActionReceipt> {
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    try { return grokExtensionActionReceipt(await this.readSessionDetails(session, extension, { action })); }
+    catch (error) {
+      if (error instanceof HarnessSdkError && error.code === 'SESSION_CLOSED') this.extensionSettingsUnconfirmed();
+      throw error;
+    }
+  }
+
+  private extensionSettingsUnconfirmed(): never {
+    throw new HarnessSdkError('GROK_EXTENSION_ACTION_UNCONFIRMED', 'Grok did not confirm the requested configuration state', false, true);
   }
 
   /** Change skill visibility by name in this Grok runtime's configuration. */
