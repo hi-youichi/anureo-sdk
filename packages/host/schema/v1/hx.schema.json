@@ -2945,6 +2945,9 @@
         },
         "status": {
           "$ref": "#/$defs/HxNativeGitStatus"
+        },
+        "canEdit": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3049,7 +3052,8 @@
         "version": {
           "enum": [
             "HEAD",
-            "working"
+            "working",
+            "staged"
           ]
         }
       },
@@ -3070,7 +3074,8 @@
         "version": {
           "enum": [
             "HEAD",
-            "working"
+            "working",
+            "staged"
           ]
         },
         "binary": {
@@ -3119,6 +3124,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "target": {
+          "enum": [
+            "working",
+            "staged"
+          ]
         }
       },
       "required": [
@@ -3189,6 +3200,166 @@
         "diff"
       ],
       "additionalProperties": false
+    },
+    "HxNativeGitFileCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stage"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "type",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "unstage"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "type",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stageContent"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "content": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "file",
+            "content"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "discard"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "scope": {
+              "enum": [
+                "working",
+                "staged",
+                "both"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "file",
+            "scope"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeGitFileCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeGitFileCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitFileCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "stage",
+            "unstage",
+            "stageContent",
+            "discard"
+          ]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/HxNativeGitStatus"
+        }
+      },
+      "required": [
+        "action",
+        "file",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitFileCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeGitFileCommandReceipt"
+            }
+          }
+        }
+      ]
     },
     "HxNativeTrackedFile": {
       "type": "object",
@@ -7260,6 +7431,10 @@
     "hx.nativeGit.diff": [
       "HxNativeGitDiffParams",
       "HxNativeGitDiffResult"
+    ],
+    "hx.nativeGit.command": [
+      "HxNativeGitFileCommandParams",
+      "HxNativeGitFileCommandResult"
     ],
     "hx.nativeHunks.files": [
       "HxSessionGetParams",

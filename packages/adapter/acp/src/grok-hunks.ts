@@ -31,14 +31,15 @@ export function grokTrackedPath(cwd: string, candidate: string): string | undefi
   return local.split(sep).join('/');
 }
 
-export async function isLocalGrokTrackedPath(cwd: string, path: string): Promise<boolean> {
+export async function isLocalGrokTrackedPath(cwd: string, path: string, permitted?: (path: string) => boolean): Promise<boolean> {
   const root = await realpath(cwd);
   let target = resolve(cwd, path);
   // Deleted files can still have pending hunks. Validate the nearest existing parent.
   while (target !== cwd) {
     try {
       const actual = await realpath(target);
-      return Boolean(grokTrackedPath(root, actual));
+      const local = grokTrackedPath(root, actual);
+      return local !== undefined && (permitted?.(local) ?? true);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       const entry = await lstat(target).catch(cause => {

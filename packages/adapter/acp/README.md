@@ -168,7 +168,9 @@ Set `hunkTracking: 'agent_only'` to review agent edits in a Git workspace, or us
 
 Use `readTrackedSummary` to get the pending changes by Grok prompt index and `readTrackedFileContents` to inspect the baseline and current version of a tracked file. With `reviewTrackedSelection`, pass the exact pending hunk IDs you reviewed and select a file, a Grok prompt index, or the whole session. A selection that has changed returns `GROK_HUNK_SELECTION_CHANGED`.
 
-Use `readGitStatus`, `readGitInfo`, `readGitFile` and `readGitDiff` on a live Grok session to read its native Git state. File and diff requests are scoped to the session workspace and use workspace-relative paths. File reads support `HEAD` and `working`. Repository details include the current ref, branches and remote names.
+Use `readGitStatus`, `readGitInfo`, `readGitFile` and `readGitDiff` on a live Grok session to read its native Git state. File and diff requests are scoped to the session workspace and use workspace-relative paths. File reads support `HEAD`, `staged` and `working`. Repository details include the current ref, branches and remote names.
+
+Call `applyGitFileCommand` with an explicit workspace file to stage or unstage it, replace its staged text, or discard working or staged changes. These commands run while the session is idle and return the refreshed native working-tree status.
 
 Read Grok's configured extensions with `adapter.listHooks(session.id)` and `adapter.listPlugins(session.id)`. Set a known entry's state with `setHookEnabled` or `setPluginEnabled`, and reload the catalog with `reloadHooks` or `reloadPlugins`. Changes apply to the runtime's Grok configuration. Successful mutations return the refreshed catalog and any required follow-up action.
 

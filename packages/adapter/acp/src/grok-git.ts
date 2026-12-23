@@ -11,7 +11,8 @@ export const GROK_GIT_INFO = { name: 'x-anureo/grok-git-info', version: '1', met
 export const GROK_GIT_BRANCHES = { name: 'x-anureo/grok-git-branches', version: '1', method: '_x.ai/git/branches' } as const;
 export const GROK_GIT_HEAD = { name: 'x-anureo/grok-git-head', version: '1', method: '_x.ai/git/current_commit' } as const;
 
-export type GrokGitFileVersion = 'HEAD' | 'working';
+export type GrokGitFileVersion = 'HEAD' | 'working' | 'staged';
+export type GrokGitDiffTarget = Extract<GrokGitFileVersion, 'working' | 'staged'>;
 
 export interface GrokGitChange {
   path: string;
@@ -82,6 +83,10 @@ export function grokGitRoot(reply: unknown, cwd: string): string {
   const scope = relative(normalizedRoot, cwd);
   if (scope === '..' || scope.startsWith('..' + sep) || isAbsolute(scope)) throw new HarnessSdkError('GROK_GIT_REPOSITORY_UNAVAILABLE');
   return normalizedRoot;
+}
+
+export function isGrokGitWorkspaceFile(path: string): boolean {
+  return Boolean(path) && !path.split(/[\\/]/).some(segment => /^\.git[ .]*$/i.test(segment));
 }
 
 function change(item: Record<string, unknown>, root: string, cwd: string): GrokGitChange | undefined {
@@ -157,4 +162,45 @@ export function grokGitDiff(reply: unknown, path: string, root: string, cwd: str
     };
   }
   return null;
+}
+
+export const GROK_GIT_WRITES = {
+  stage: { name: 'x-anureo/grok-git-stage', version: '1', method: '_x.ai/git/stage' },
+  unstage: { name: 'x-anureo/grok-git-unstage', version: '1', method: '_x.ai/git/unstage' },
+  stageContent: { name: 'x-anureo/grok-git-stage-content', version: '1', method: '_x.ai/git/stage/content' },
+  discard: { name: 'x-anureo/grok-git-discard', version: '1', method: '_x.ai/git/discard' },
+} as const;
+
+export type GrokGitFileCommand =
+  | { type: 'stage'; file: string }
+  | { type: 'unstage'; file: string }
+  | { type: 'stageContent'; file: string; content: string }
+  | { type: 'discard'; file: string; scope: 'working' | 'staged' | 'both' };
+
+export interface GrokGitFileCommandResult {
+  file: string;
+  action: GrokGitFileCommand['type'];
+  status: GrokGitStatus;
+}
+
+const pendingIndexWrites = new Map<string, Promise<void>>();
+
+export async function withGrokGitIndex<T>(root: string, write: () => Promise<T>): Promise<T> {
+  const key = process.platform === 'win32' ? root.toLowerCase() : root;
+  const pending = (pendingIndexWrites.get(key) ?? Promise.resolve()).then(write);
+  const complete = pending.then(() => {}, () => {});
+  pendingIndexWrites.set(key, complete);
+  try {
+    return await pending;
+  } finally {
+    if (pendingIndexWrites.get(key) === complete) pendingIndexWrites.delete(key);
+  }
+}
+
+export function grokGitMutationReceipt(reply: unknown, stagedPath?: string): void {
+  const result = payload(reply), paths = record(result).paths;
+  if (!result || typeof result !== 'object' || Array.isArray(result)
+      || stagedPath !== undefined && (!Array.isArray(paths) || paths.length !== 1 || paths[0] !== stagedPath)) {
+    throw new HarnessSdkError('GROK_GIT_RESULT_UNCONFIRMED', 'Grok did not confirm the Git operation', false, true);
+  }
 }
