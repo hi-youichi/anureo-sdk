@@ -156,8 +156,11 @@ export function validateInteractionResponse(request: InteractionRequested, respo
 function interactionResponseIssues(request: InteractionRequested, response: unknown): ValidationIssue[] | undefined {
   if (!validateDefinition<InteractionResponse>('InteractionResponse', response) || request.kind !== response.kind) return []
   switch (response.kind) {
-    case 'approval':
-      return request.kind === 'approval' && request.options.some(option => option.id === response.optionId) ? undefined : []
+    case 'approval': {
+      const option = request.kind === 'approval' ? request.options.find(option => option.id === response.optionId) : undefined
+      return option && (response.feedback === undefined || (option.allowsFeedback === true && response.feedback.trim()))
+        ? undefined : []
+    }
     case 'userInput':
       return request.kind === 'userInput' ? userInputIssues(request, response) : []
     case 'elicitation':
@@ -199,9 +202,18 @@ function userInputIssues(
 ): ValidationIssue[] | undefined {
   const schemaValid = request.schema === undefined || validateJsonSchema(request.schema, response.answers)
   const issues: ValidationIssue[] = []
+  const validNotes = new Set<string>()
+  for (const [id, note] of Object.entries(response.notes ?? {})) {
+    if (note.trim() && request.questions.some(question => question.id === id && question.allowsNotes)) validNotes.add(id)
+    else issues.push({
+      instancePath: '/notes/' + id.replace(/~/g, '~0').replace(/\//g, '~1'),
+      keyword: 'notes',
+      message: 'Supply nonblank notes only for questions that accept them',
+    })
+  }
   for (const question of request.questions) {
     const answer = Object.hasOwn(response.answers, question.id) ? response.answers[question.id] : undefined
-    if (validatesQuestionAnswer(question, answer)) continue
+    if (validatesQuestionAnswer(question, answer, validNotes.has(question.id))) continue
     const instancePath = '/answers/' + question.id.replace(/~/g, '~0').replace(/\//g, '~1')
     issues.push(answer === undefined
       ? { instancePath, keyword: 'required', message: 'Supply an answer to this question' }
@@ -216,8 +228,8 @@ function userInputIssues(
  * an offered ID always wins when the text equals one. `multiple: false` rejects array answers,
  * while an unset `multiple` keeps the earlier permissive behavior.
  */
-function validatesQuestionAnswer(question: UserQuestion, answer: JsonValue | undefined): boolean {
-  if (question.required !== false && answer === undefined) return false
+function validatesQuestionAnswer(question: UserQuestion, answer: JsonValue | undefined, hasNote: boolean): boolean {
+  if (question.required !== false && answer === undefined && !hasNote) return false
   const options = question.options
   if (answer === undefined || !options?.length) return true
   if (Array.isArray(answer) && question.multiple === false) return false

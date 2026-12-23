@@ -1,4 +1,5 @@
 import {expect, test} from 'bun:test'
+import {HarnessHost} from '../src/host'
 import {HarnessStore} from '../src/sqlite-bun'
 import type {SessionRecord} from '../src/store'
 
@@ -10,6 +11,24 @@ function session(id: string, state: Partial<SessionRecord> = {}): SessionRecord 
     ...state,
   }
 }
+
+test('a branch at a native-history-only turn can open its transcript without inherited Host events', async () => {
+  const store = new HarnessStore(':memory:')
+  const host = new HarnessHost({store, runtimes: [], projectRoot: () => '.', can: () => true})
+  try {
+    store.saveSession(session('source', {bindingGeneration: 2, status: 'closed'}))
+    store.indexHistory('source', {items: [{turnId: 'imported', nativeTurnId: 'native', item: {id: 'answer', type: 'agentMessage', text: 'Native history'}}], nextCursor: null})
+    const capabilities = {session: {history: true}}
+    store.saveSession(session('branch', {capabilities, status: 'closed', parent: {
+      sessionId: 'source', bindingGeneration: 2, boundary: {turnId: 'imported', relation: 'through'},
+    }}))
+    store.saveSession(session('stale-branch', {capabilities, status: 'closed', parent: {
+      sessionId: 'source', bindingGeneration: 1, boundary: {turnId: 'imported', relation: 'through'},
+    }}))
+    expect(host.transcript('branch')).toEqual([])
+    expect(() => host.transcript('stale-branch')).toThrow('TURN_NOT_FOUND')
+  } finally { await host.close() }
+})
 
 test('repeated restarts preserve one observation-end event for both old and newly interrupted turns', () => {
   const store = new HarnessStore(':memory:')
@@ -29,6 +48,20 @@ test('repeated restarts preserve one observation-end event for both old and newl
   } finally {
     store.close()
   }
+})
+
+test('a previous prompt completion keeps a newly observed native turn active', () => {
+  const store = new HarnessStore(':memory:')
+  try {
+    store.saveSession(session('session', {status: 'ready'}))
+    store.append('session', {type: 'turn/started', payload: {turnId: 'first'}})
+    store.append('session', {type: 'turn/started', payload: {turnId: 'native', origin: 'native'}})
+    store.append('session', {type: 'turn/completed', payload: {turnId: 'first', status: 'completed'}})
+    expect(store.session('session')).toMatchObject({status: 'running', activeTurnId: 'native'})
+    store.append('session', {type: 'turn/completed', payload: {turnId: 'native', status: 'completed'}})
+    expect(store.session('session').status).toBe('ready')
+    expect(store.session('session').activeTurnId).toBeUndefined()
+  } finally { store.close() }
 })
 
 test('startup releases an idle session only with current owned stop evidence and no uncertain operation', () => {

@@ -64,6 +64,10 @@ The main agent receives the root catalog and calls `bee_catalog({ categoryPath }
 
 ## Queue operations
 
+### Send a session interjection
+
+With `x-anureo/session-interject` v1 in the session capabilities, Hx clients can pass `delivery: "session"` to `hx.turn.steer` or `hx.queue.steer`. The runtime registration supplies the `interject` callback for its live SDK client. Host checks the indicated active turn before dispatch. A queued receipt acknowledges session-level acceptance, and the runtime may process it in a later turn.
+
 ### Restore a removed queue item
 
 A Host that advertises `queue-restore-v1` in `hx.initialize` accepts `hx.queue.restore`. Send the item ID, the completed removal operation ID, the current queue revision, and an idempotency key. The Host restores the original input, references, execution settings and turn identity. It places the item before its old successor or after its old predecessor when either is still queued, and uses the saved position otherwise. The queue keeps its current pause state.

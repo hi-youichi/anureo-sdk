@@ -95,8 +95,9 @@ DSH advertises the standard ACP v1 baseline only — no `_ahp` extension, no mod
 import { createClient } from '@anureo/sdk'
 import { createGrokBuildAcpAdapter } from '@anureo/adapter-acp'
 
+const adapter = createGrokBuildAcpAdapter({ cwd: workspace, autoApprove: true })
 const client = await createClient({
-  adapter: createGrokBuildAcpAdapter({ cwd: workspace, autoApprove: true }),
+  adapter,
   identity: { adapterId: 'grok-build', runtimeConfigId: 'local' },
 })
 const session = await client.sessions.create({ cwd: workspace })
@@ -119,7 +120,37 @@ The preset sets `RUST_LOG=error` unless the host already defines it, because hea
 
 With `nativeStructuredOutput: true`, use `session.submit({ input, outputSchema })` with a JSON Schema object. On Grok agent 2.0.15 and later 2.x versions, the preset sends the schema in that turn's prompt metadata. The SDK validates the native result and exposes its JSON in `turn.result().text` on success. Use a model endpoint that supports structured output. Cursor-managed inference rejects native schemas with `CAPABILITY_UNSUPPORTED`. The preset uses the MCP output bridge by default and for builds outside the supported range.
 
-The preset bridges ACP sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options. Grok's `x.ai/*` extension methods (fork, rewind, compaction, git, worktrees) and its private question and plan-review requests are not mapped yet. The adapter answers unknown agent requests with a JSON-RPC error and ignores unknown `x.ai/*` notifications.
+To send a text follow-up without cancelling the active prompt, call `await adapter.interject(session.id, text)` while the turn is running. Pass the SDK session ID from the same adapter. The call uses Grok's `_x.ai/interject` request and resolves with `{ status: 'queued' }` when Grok acknowledges it. Grok can pick the text up at its next tool or model step, or run it as a follow-up if the active prompt ends first. Use `turn.result()` to observe completion of the original turn.
+
+Subscribe to `session.events()` for native follow-up turns and queue snapshots. A Grok follow-up emits `turn/started` with `origin: 'native'`. If you supply an interjection ID as the third argument to `interject`, a follow-up whose initiating message echoes that ID also includes `sourceInterjectionId`. A `turn/completed` for the new turn follows native confirmation. The `x-anureo/grok-queue` extension emits `queue/changed` with an ordered list of native waiting entries and the running prompt ID when available.
+
+`adapter.queueSnapshot(session.id)` returns the last observed queue once Grok has sent one. `adapter.updateQueue(session.id, command)` sends a typed edit, remove, reorder, clear, send-now (`interject`), hold-edit or release-edit notification. Pass the version of the observed entry for edit, remove and send-now. Edit checks that version against the local snapshot. Grok applies the native version guard for remove and send-now. Commands with confirming evidence return `observed`. Send-now also reports whether the prompt was interjected, became the running prompt, or moved to the front of the queue. A missing confirmation raises `RESULT_UNKNOWN`. Hold and release return `sent` because Grok has no dedicated confirmation for them.
+
+An idle session rejects with `TURN_NOT_ACTIVE`. A build without `_x.ai/interject` rejects with `CAPABILITY_UNSUPPORTED` and withdraws `x-anureo/session-interject` from the session capabilities. The adapter uses its configured request timeout and leaves the queue outcome unknown if that wait expires.
+
+Use `adapter.listBackgroundTasks(session.id)` to read Grok's background jobs and `adapter.stopBackgroundTask(session.id, task.id)` to stop an owned job. A `stop-requested` receipt confirms acceptance. The `x-anureo/grok-tasks` extension publishes `tasks/changed` snapshots with each task's latest status and available timestamps and exit code. A build without the task list endpoint withdraws the capability.
+
+Use `adapter.listSubagents(session.id)` to list the parent's observed Grok children. Pass each child's `childSessionId` with the SDK parent's ID to `getSubagent`, `readLiveSubagentHistory`, or `cancelSubagent`. The `x-anureo/grok-subagents` extension emits `subagent/changed` with the observed lifecycle. Use `readPersistedSubagentHistory` with initialized transport and native IDs to read across attachments. The adapter verifies the spawn in the parent's replay before reading the child. When `canMessage` is true, `messageSubagent` accepts literal text and a flag to queue it or steer the current child turn.
+
+On an idle Grok Build session, `session.request('compact/start', { sessionId: session.id, requestId })` waits for native context compaction to finish. A build without `_x.ai/compact_conversation` withdraws the compaction capability.
+
+Use `adapter.mcp.list(session.id)` to read a sanitized session MCP catalog and `adapter.mcp.authStatus(session.id)` for native authorization state. `adapter.mcp.command(session.id, command)` handles server and tool enablement, authorization, setup values, and provider configuration changes. `adapter.mcp.readResource(session.id, server, uri)` reads from a named enabled server. `adapter.mcp.replaceSessionServers(session.id, servers)` replaces the MCP attachments supplied by the caller while preserving the SDK structured-output connection. Native catalog changes emit `catalog/changed` in `x-anureo/grok-mcp` v1. Reload the catalog after that event.
+
+On builds that expose direct MCP tool invocation, `adapter.mcp.callTool(session.id, server, tool, args)` invokes an enabled tool and returns the native text content and error flag. Grok 2.0.15 Unified returns `CAPABILITY_UNSUPPORTED` for direct tool invocation.
+
+Use `adapter.nativeTerminals.start(session.id, { command, args })` to run a command in the attached session's working directory. Use the returned terminal ID with `list`, `output`, `wait`, and `command`. `output` returns Grok's retained text, a truncation flag, and the latest exit state. `wait` returns the observed state at completion or at its deadline. For a backgrounded terminal, the adapter reads the output snapshot to confirm the exit after Grok releases the foreground waiter. The `background`, `stop`, and `release` commands use the same scoped ID. Closing the session stops and releases the terminals acquired by this adapter.
+
+Use `adapter.listForegroundShells(session.id)` to identify Shell calls observed in the current Grok turn. `adapter.backgroundForegroundShell(session.id, toolCallId)` moves an owned call to the background. The receipt includes `taskId` once the matching native background-task event arrives.
+
+On Grok Build 2.0.15 Unified, `history/read` provides a paginated snapshot of the native transcript after the session is idle. The native turn identity is the Grok user-message ID. Use `nativeTurnId` from the turn start event or history when opening a fork with a `before` or `through` boundary. `session/revert` supports the same boundaries with `scope: 'conversation'`. For a fork into another directory, include the original session directory as `fork.sourceCwd` when the original session is on a separate adapter instance.
+
+The preset maps Grok's question and plan-review requests to the SDK's `userInput` and `approval` interactions. Register handlers or enable manual handling for those kinds when creating the client. The preset also bridges ACP sessions (including `session/load`), streamed messages and reasoning, tool calls, plans, permissions, cancellation, and the `model` and `reasoning_effort` config options.
+
+For a Grok question, use the offered option IDs in `answers`, with an array for multiple selections. Questions marked `allowsNotes` accept separate free text in `notes` under the same question ID. A note can accompany a selection or supply the entire answer. When a single-choice option has a `preview`, the adapter forwards the selected option's native preview automatically. In plan mode, `answers.action` can be `chat_about_this` or `skip_interview`; these actions send partial selections and omit annotations. Omit the action to submit the answers.
+
+Grok plan approvals use `presentation: 'planReview'` and provide the plan Markdown in `request.input.plan` when available. If the `cancelled` option advertises `allowsFeedback: true`, respond with `{ kind: 'approval', optionId: 'cancelled', feedback: 'Add a recovery test.' }` to return revision notes to the current planning turn. Use `cancelled` alone to keep planning without feedback, `approved` to begin implementation, or `abandoned` to leave plan mode.
+
+`adapter.readSessionUsage(session.id)` reads the attached Grok process's cumulative tokens, cache use, per-model totals, and reported cost. The Grok process owns the ledger and may reset it on resume. Costs use units of 1/10,000,000,000 USD and are omitted when Grok marks usage or cost incomplete. The adapter withdraws `x-anureo/grok-session-usage` if the runtime returns method not found.
 
 ## Google Antigravity
 
@@ -149,7 +180,10 @@ The conformance tests spawn a scripted ACP agent (implementing the standard wire
 - [`src/extensions.ts`](src/extensions.ts) — optional `_meta.ahp` and neutral goal capabilities.
 - [`src/stdio.ts`](src/stdio.ts), [`src/diagnostics.ts`](src/diagnostics.ts) — child-process transport, frame limits, redacted stderr tail.
 - [`src/stop.ts`](src/stop.ts), [`src/request-error.ts`](src/request-error.ts), [`src/file-changes.ts`](src/file-changes.ts) — stop reasons, native error translation, file-change projection.
-- [`src/antigravity.ts`](src/antigravity.ts), [`src/dsh.ts`](src/dsh.ts), [`src/grok-build.ts`](src/grok-build.ts) — agent presets over `createAcpAdapter`; [`src/index.ts`](src/index.ts) is the only public entry.
+- [`src/antigravity.ts`](src/antigravity.ts), [`src/dsh.ts`](src/dsh.ts), [`src/grok-build.ts`](src/grok-build.ts) — agent presets and Grok's session interjection. [`src/index.ts`](src/index.ts) is the public entry.
+- [`src/grok-interactions.ts`](src/grok-interactions.ts) — Grok question and plan approval wire mapping.
+- [`src/grok-events.ts`](src/grok-events.ts) — Grok queue snapshots and native follow-up execution events.
+- [`src/grok-history.ts`](src/grok-history.ts) — Grok paginated replay and native prompt boundaries.
 - [`tests/`](tests) — scripted ACP peers in `tests/fixtures` (`dsh-acp.mjs`, `grok-acp.mjs`, `fake-acp.mjs`) driven as real child processes.
 
 ## Documentation

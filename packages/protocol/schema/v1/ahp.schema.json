@@ -837,6 +837,10 @@
           "type": "string",
           "minLength": 1
         },
+        "sourceCwd": {
+          "type": "string",
+          "minLength": 1
+        },
         "nativeRef": {
           "$ref": "#/$defs/NativeRef"
         },
@@ -1075,6 +1079,12 @@
         },
         "nativeRef": {
           "$ref": "#/$defs/NativeRef"
+        },
+        "removedNativeTurnIds": {
+          "description": "Exact native turn identities removed by conversation revert, when the runtime can verify them.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
         }
       },
       "required": [
@@ -2034,6 +2044,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "allowsFeedback": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2066,6 +2079,9 @@
               },
               "description": {
                 "type": "string"
+              },
+              "preview": {
+                "type": "string"
               }
             },
             "required": [
@@ -2082,6 +2098,9 @@
           "type": "boolean"
         },
         "allowOther": {
+          "type": "boolean"
+        },
+        "allowsNotes": {
           "type": "boolean"
         },
         "secret": {
@@ -2127,6 +2146,9 @@
         },
         "kind": {
           "const": "approval"
+        },
+        "presentation": {
+          "const": "planReview"
         },
         "options": {
           "type": "array",
@@ -2323,6 +2345,10 @@
             "optionId": {
               "type": "string",
               "minLength": 1
+            },
+            "feedback": {
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
@@ -2339,6 +2365,13 @@
             },
             "answers": {
               "$ref": "#/$defs/JsonObject"
+            },
+            "notes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "required": [
@@ -2506,6 +2539,15 @@
               "minLength": 1
             },
             "nativeTurnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "origin": {
+              "description": "A native turn started without a caller submission.",
+              "const": "native"
+            },
+            "sourceInterjectionId": {
+              "description": "A caller-supplied interjection identity confirmed by the native turn's initiating user message.",
               "type": "string",
               "minLength": 1
             }

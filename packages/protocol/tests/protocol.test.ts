@@ -144,6 +144,15 @@ describe('interactions and private payload projection', () => {
     expect(validateInteractionResponse(approval, { kind: 'approval', optionId: 'allowSession' })).toBe(false)
     expect(() => assertInteractionResponse(approval, { kind: 'approval', optionId: 'bad' })).toThrow('Invalid interaction response')
   })
+  test('only options that offer feedback accept nonblank approval notes', () => {
+    const request: InteractionRequested = {
+      ...approval, presentation: 'planReview', options: [approval.options[0]!, { id: 'no', label: 'Keep planning', allowsFeedback: true }],
+    }
+    expect(validateInteractionResponse(request, { kind: 'approval', optionId: 'no', feedback: 'Revise the tests\nAdd one case.' })).toBe(true)
+    expect(validateInteractionResponse(request, { kind: 'approval', optionId: 'no' })).toBe(true)
+    expect(validateInteractionResponse(request, { kind: 'approval', optionId: 'no', feedback: '  \n' })).toBe(false)
+    expect(validateInteractionResponse(request, { kind: 'approval', optionId: 'yes', feedback: 'Revise the tests' })).toBe(false)
+  })
   test('user questions, elicitation schemas and tool responses validate', () => {
     const question: InteractionRequested = { interactionId: 'q', kind: 'userInput', questions: [{ id: 'choice', prompt: 'Choose', options: [{ id: 'a', label: 'A' }] }], schema: { type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'] } }
     expect(validateInteractionResponse(question, { kind: 'userInput', answers: {} })).toBe(false)
@@ -167,6 +176,18 @@ describe('interactions and private payload projection', () => {
       expect(validateInteractionResponse(request, { kind: 'userInput', answers: { required: answer } })).toBe(true)
     }
     expect(validateInteractionResponse(request, { kind: 'userInput', answers: { required: 'free', optional: 'other' } })).toBe(false)
+  })
+  test('user-input notes are checked against the offered question IDs and can satisfy a required question', () => {
+    const request: InteractionRequested = {
+      kind: 'userInput', interactionId: 'notes', questions: [
+        { id: 'q', prompt: 'Choose targets', multiple: true, allowsNotes: true, options: [{ id: 'unit', label: 'Unit' }, { id: 'integration', label: 'Integration' }] },
+        { id: 'action', prompt: 'Action', options: [{ id: 'answer', label: 'Answer' }] },
+      ],
+    }
+    expect(validateInteractionResponse(request, { kind: 'userInput', answers: { action: 'answer', q: ['unit', 'integration'] }, notes: { q: 'Add a smoke test' } })).toBe(true)
+    expect(validateInteractionResponse(request, { kind: 'userInput', answers: { action: 'answer' }, notes: { q: 'Mobile' } })).toBe(true)
+    expect(validateInteractionResponse(request, { kind: 'userInput', answers: { action: 'answer', q: 'unit' }, notes: { action: 'Unexpected note' } })).toBe(false)
+    expect(validateInteractionResponse(request, { kind: 'userInput', answers: { action: 'answer', q: 'unit' }, notes: { q: ' \n' } })).toBe(false)
   })
   test('offered question IDs constrain every selection while permitting empty selections', () => {
     const request: InteractionRequested = {

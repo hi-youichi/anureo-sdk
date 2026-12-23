@@ -13,6 +13,11 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.36] - 2026-12-24
+
+- Support Grok Build interjection, native queues, background tasks, subagents, MCP management, command terminals, session usage, and conversation maintenance in the ACP adapter and Hx Host.
+- Bridge Grok question choices, notes, and option previews, along with plan review and revision feedback.
+
 ## [0.3.35] - 2026-12-23
 
 - **BREAKING** Remove `@anureo/compose/dsl`, the `anureo workflow run` command, the `compose_dsl_*` tools, and `hx.compose.dsl.inspect`. Author reusable tasks with TypeScript Compose and run them with `anureo --harness swarm --compose <id>`.

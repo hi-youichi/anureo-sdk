@@ -190,19 +190,22 @@ test("registers marked user-input answers before delivery and skips conflicting 
   const request: InteractionRequested = {
     kind: "userInput",
     interactionId: "i1",
-    questions: [{ id: "flagged", prompt: "Flagged", secret: true }, { id: "key", prompt: "Key" }],
+    questions: [{ id: "flagged", prompt: "Flagged", secret: true, allowsNotes: true }, { id: "key", prompt: "Key", allowsNotes: true }],
     schema: { type: "object", properties: { key: { type: "string", writeOnly: true } } },
   };
-  const response: InteractionResponse = { kind: "userInput", answers: { flagged: "flagged-secret", key: "schema-secret" } };
+  const response: InteractionResponse = {
+    kind: "userInput", answers: { flagged: "flagged-secret", key: "schema-secret" },
+    notes: { flagged: "flagged-note", key: "schema-note" },
+  };
   const observed = registry.begin(request, async () => {
-    expect(remembered).toEqual(["flagged-secret", "schema-secret"]);
+    expect(remembered).toEqual(["flagged-secret", "flagged-note", "schema-secret", "schema-note"]);
   });
   await registry.respond("i1", "r1", response);
   await expect(observed).resolves.toEqual(response);
   await expect(registry.respond("i1", "r2", {
     kind: "userInput", answers: { flagged: "conflicting-flagged", key: "conflicting-key" },
   })).rejects.toMatchObject({ code: "INTERACTION_ALREADY_RESOLVED" });
-  expect(remembered).toEqual(["flagged-secret", "schema-secret"]);
+  expect(remembered).toEqual(["flagged-secret", "flagged-note", "schema-secret", "schema-note"]);
   expect(redactor.item({ type: "agentMessage", id: "echo", text: "schema-secret" })).toMatchObject({ text: "[redacted]" });
 });
 

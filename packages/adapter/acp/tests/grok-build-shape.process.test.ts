@@ -128,7 +128,7 @@ test('the Grok preset pins the command line, auth policy, metadata and unattende
   expect(adapter.options.stderrTailLines).toBe(200);
   expect(adapter.options.autoRespondPermission).toBe('allow-once');
   expect(adapter.options.authenticate).toEqual({ methods: ['xai.api_key', 'cached_token'], meta: { headless: true }, hint });
-  expect(adapter.options.sessionMeta).toEqual({ rules: 'r', agentProfile: 'review', pluginDirs: ['/p'] });
+  expect(adapter.options.sessionMeta).toEqual({ clientUserMessageEcho: true, rules: 'r', agentProfile: 'review', pluginDirs: ['/p'] });
 });
 
 test('the Grok preset defaults are conservative', () => {
@@ -136,7 +136,7 @@ test('the Grok preset defaults are conservative', () => {
   expect(adapter.options.command).toBe('grok');
   expect(adapter.options.args).toEqual(['--no-auto-update', 'agent', '--no-leader', 'stdio']);
   expect(adapter.options.autoRespondPermission).toBeUndefined();
-  expect(adapter.options.sessionMeta).toBeUndefined();
+  expect(adapter.options.sessionMeta).toEqual({ clientUserMessageEcho: true });
   expect(adapter.options.env?.RUST_LOG).toBeDefined();
 });
 

@@ -119,6 +119,38 @@ export class AcpAdapter implements HarnessAdapter {
     try { return await waitForRequest(() => this.agent.request(method, params), {}, this.options.requestTimeoutMs ?? 30_000); }
     catch (error) { throw errorFromNative(error); }
   }
+
+  /** A vendor preset can translate compact/start to its native maintenance request. */
+  async compactNative(_params: AhpRequestMap['compact/start']): Promise<AhpResultMap['compact/start'] | undefined> {
+    return undefined;
+  }
+
+  /** A vendor preset can project its private replay as AHP history. */
+  async historyNative(_params: AhpRequestMap['history/read']): Promise<AhpResultMap['history/read'] | undefined> {
+    return undefined;
+  }
+
+  /** A vendor preset can translate a replay boundary to its native revert command. */
+  async revertNative(_params: AhpRequestMap['session/revert']): Promise<AhpResultMap['session/revert'] | undefined> {
+    return undefined;
+  }
+
+  /** Provider metadata for the standard ACP prompt lane. */
+  promptMetadata(_turnId: string): JsonObject | undefined { return undefined; }
+
+  /** Provider identity for an echoed prompt, distinct from the SDK observation ID. */
+  promptEchoId(_update: Record<string, unknown>, _metadata: Record<string, unknown>, _turnId: string): string | undefined { return undefined; }
+
+  async vendorPromptUpdate(_session: AcpBackendSession, _update: Record<string, unknown>, _metadata: Record<string, unknown>): Promise<boolean> { return false; }
+
+  protected async vendorNotification(_session: AcpBackendSession, _method: string, _params: Record<string, unknown>): Promise<boolean> { return false; }
+  protected async vendorGlobalNotification(_session: AcpBackendSession, _method: string): Promise<boolean> { return false; }
+  protected ignoreUnattachedNotification(_nativeId: string, _method: string): boolean { return false; }
+  async releaseVendorSession(_session: AcpBackendSession): Promise<void> {}
+
+  vendorPromptPending(_session: AcpBackendSession): boolean { return false; }
+
+  backgroundTaskCount(_session: AcpBackendSession): number | undefined { return undefined; }
   /** Open, resume/load or fork one native session. Opens run one at a time so early updates
    * can establish the native identity. OutputSession.open supplies the sink and awaits the configured
    * backend before attachment. Supply protocol-valid parameters, including the fork source and boundary
@@ -390,15 +422,17 @@ export class AcpAdapter implements HarnessAdapter {
   private async routeNotification(frame: acp.AnyMessage): Promise<'consumed' | 'forward-to-sdk'> {
     // Preserve unknown notifications without requiring a patched SDK union of update variants.
     if (!('method' in frame) || 'id' in frame) return 'forward-to-sdk';
+    const nativeScope = record(frame.params).sessionId;
+    if (typeof nativeScope === 'string' && !this.nativeSessions.has(nativeScope) && this.ignoreUnattachedNotification(nativeScope, frame.method)) return 'consumed';
     if (frame.method === 'session/update') {
       const value = record(frame.params);
       const nativeId = String(value.sessionId);
       if (this.retiredNativeIds.has(nativeId)) return 'consumed';
       const session = this.backend(nativeId, 'update');
-      await this.publishNotification(session, () => session.update(record(value.update)));
+      await this.publishNotification(session, () => session.update(record(value.update), record(value._meta)));
       return 'consumed';
     }
-    if (frame.method === '_ahp/event' && this.capabilities.extensions?.length) {
+    if (frame.method === '_ahp/event' && this.capabilities.extensions?.some(extension => extension.name === 'x-acp/ahp')) {
       const value = record(frame.params);
       const nativeId = String(value.sessionId);
       if (this.retiredNativeIds.has(nativeId)) return 'consumed';
@@ -408,11 +442,15 @@ export class AcpAdapter implements HarnessAdapter {
       return 'consumed';
     }
     if (frame.method !== 'elicitation/complete') {
-      const scope = record(frame.params).sessionId;
+      const params = record(frame.params);
+      const scope = params.sessionId;
       if (typeof scope === 'string' && this.retiredNativeIds.has(scope)) return 'consumed';
       const recipients = typeof scope === 'string' ? [this.backend(scope, 'notification')] : [...this.sessions.values()];
-      for (const session of recipients) await this.publishNotification(session, () =>
-        session.sink.emit({ type: 'notice', payload: { severity: 'info', code: 'ACP_UNKNOWN_NOTIFICATION', message: 'Unknown ACP notification retained', raw: safe({ method: frame.method, params: frame.params }) } }));
+      for (const session of recipients) await this.publishNotification(session, async () => {
+        if (typeof scope === 'string' && await this.vendorNotification(session, frame.method, params)) return;
+        if (typeof scope !== 'string' && await this.vendorGlobalNotification(session, frame.method)) return;
+        await session.sink.emit({ type: 'notice', payload: { severity: 'info', code: 'ACP_UNKNOWN_NOTIFICATION', message: 'Unknown ACP notification retained', raw: safe({ method: frame.method, params: frame.params }) } });
+      });
       return 'consumed';
     }
     return 'forward-to-sdk';
@@ -475,8 +513,17 @@ export class AcpAdapter implements HarnessAdapter {
       })
       .onRequest('_ahp/user_input', (value: unknown) => record(value), (context) => this.extensionInteraction('userInput', context.requestId, context.params))
       .onRequest('_ahp/dynamic_tool', (value: unknown) => record(value), (context) => this.extensionInteraction('dynamicTool', context.requestId, context.params));
+    this.registerVendorRequests(app);
     const terminal = this.registerPorts(app);
     return { app, terminal };
+  }
+  protected registerVendorRequests(_app: acp.ClientApp): void {}
+
+  protected requestVendorInteraction<T>(sessionId: string, id: acp.JsonRpcId, request: InteractionRequested, transform: (response: InteractionResponse | null) => T): Promise<T> {
+    const session = this.backend(sessionId);
+    const scoped = { ...request, ...(session.interactionTurn ? { turnId: session.interactionTurn } : {}) };
+    assertDefinition<InteractionRequested>('InteractionRequested', scoped);
+    return this.interaction(session, id, scoped, transform);
   }
   /** Handle the ACP SDK's elicitation callback. Cancel unsupported scopes or modes immediately.
    * For a session request, keep URL details in the private payload and return the sink's answer to the peer. */
@@ -487,7 +534,7 @@ export class AcpAdapter implements HarnessAdapter {
     const request: InteractionRequested = {
       kind: 'elicitation',
       interactionId: `acp-elicitation:${String(context.requestId)}`,
-      turnId: session.activeTurn,
+      turnId: session.interactionTurn,
       mode: native.mode as 'form' | 'url',
       message: String(native.message ?? ''),
       ...(native.mode === 'form'
@@ -526,12 +573,12 @@ export class AcpAdapter implements HarnessAdapter {
         await session.sink.emit({ type: 'notice', payload: {
           severity: 'info', code: 'ACP_PERMISSION_AUTO_ANSWERED', message: 'Permission request answered by adapter policy',
           raw: safe({ toolCallId: context.params.toolCall.toolCallId, optionId, decision }),
-        } }, { ...(session.activeTurn ? { turnId: session.activeTurn } : {}) });
+        } }, { ...(session.interactionTurn ? { turnId: session.interactionTurn } : {}) });
         return { outcome: { outcome: 'selected', optionId } };
       }
     }
     return this.interaction<acp.RequestPermissionResponse>(session, context.requestId, {
-      kind: 'approval', interactionId: `acp-permission:${String(context.requestId)}`, turnId: session.activeTurn,
+      kind: 'approval', interactionId: `acp-permission:${String(context.requestId)}`, turnId: session.interactionTurn,
       itemId: context.params.toolCall.toolCallId,
       options: context.params.options.map((option) => ({ id: option.optionId, label: option.name, semantic: option.kind === 'allow_once' ? 'allowOnce' : option.kind === 'allow_always' ? 'allowSession' : 'deny' })),
       ...(context.params.toolCall.rawInput !== undefined ? { input: safe(context.params.toolCall.rawInput) } : {}),
@@ -598,18 +645,23 @@ export class AcpBackendSession implements BackendSession {
   }
   /** Attach the native ACP identity to the requested AHP binding; identity is established before openSession returns. */
   get binding(): SessionBinding { return { ...this.params.binding, nativeRef: { provider: 'acp', value: this.nativeId } }; }
+  get cwd(): string { return this.params.cwd; }
+  get initialMcpServers(): readonly NonNullable<SessionOpenParams['mcpServers']>[number][] { return this.params.mcpServers ?? []; }
+  get interactionTurn(): string | undefined { return this.observedNativeTurn ?? this.activeTurn; }
   /** Expose the current attachment snapshot to OutputSession.open; collection fields are session-owned. */
   get state(): SessionState { return this.snapshot(); }
   /** Build state for attachment and sink publication. Configuration and capabilities are session-owned references. */
   snapshot(): SessionState {
+    const backgroundTaskCount = this.adapter.backgroundTaskCount(this);
     return {
       ...(this.sessionTitle !== undefined ? { metadata: { title: this.sessionTitle } } : {}),
       binding: this.binding,
       config: this.config,
       capabilities: this.capabilities,
       capabilityRevision: this.capabilityRevision,
+      ...(backgroundTaskCount !== undefined ? { backgroundTaskCount } : {}),
       ...(this.goalState ? { goal: structuredClone(this.goalState) } : {}),
-      status: this.activeTurn ? 'running' : 'ready',
+      status: this.activeTurn || this.nativeStartedTurnIds.size ? 'running' : 'ready',
       activeTurnIds: [...this.nativeStartedTurnIds, ...(this.standardTurnStarted && this.activeTurn ? [this.activeTurn] : [])],
     };
   }
@@ -625,6 +677,22 @@ export class AcpBackendSession implements BackendSession {
       this.nativeMappers.delete(raw.payload.turnId); this.nativeStartedTurnIds.delete(raw.payload.turnId);
     }
     await this.sink.emit(raw, { ...(typeof scope.turnId === 'string' ? { turnId: scope.turnId } : {}) });
+  }
+
+  async observeNativeTurn(turnId: string, nativeTurnId: string, sourceInterjectionId?: string): Promise<void> {
+    this.observedNativeTurn = turnId;
+    await this.nativeEvent({ type: 'turn/started', payload: { turnId, nativeTurnId, origin: 'native', ...(sourceInterjectionId ? { sourceInterjectionId } : {}) } }, {});
+  }
+
+  async updateObservedTurn(turnId: string, update: Record<string, unknown>): Promise<void> {
+    await this.correlatedMapper(turnId).update(update);
+  }
+
+  async finishObservedTurn(turnId: string, stopReason: string): Promise<void> {
+    if (this.observedNativeTurn === turnId) this.observedNativeTurn = undefined;
+    const outcome = stopOutcome(stopReason);
+    if (outcome.notice) await this.sink.emit({ type: 'notice', payload: { severity: 'warning', ...outcome.notice } }, { turnId });
+    await this.nativeEvent({ type: 'turn/completed', payload: { turnId, status: outcome.status } }, {});
   }
   /** Publish legacy _ahp events from AcpAdapter.routeNotification, binding review/input on native start.
    * Release matching terminal admission before publication; conflicting execution identities reject routing. */
@@ -647,10 +715,10 @@ export class AcpBackendSession implements BackendSession {
   }
   /** Publish a standard turn start before update, interaction registration or terminal prompt handling
    * continues. Bind after start publication, setting the guard before either await to prevent duplicate starts. */
-  async ensureStandardStarted(): Promise<void> {
+  async ensureStandardStarted(nativeTurnId?: string): Promise<void> {
     if (!this.standardSubmissionId || !this.activeTurn || this.standardTurnStarted) return;
     this.standardTurnStarted = true;
-    await this.sink.emit({ type: 'turn/started', payload: { turnId: this.activeTurn } });
+    await this.sink.emit({ type: 'turn/started', payload: { turnId: this.activeTurn, ...(nativeTurnId ? { nativeTurnId } : {}) } });
     await this.sink.bindSubmission(this.standardSubmissionId, this.activeTurn);
   }
   /** Merge native configuration or a session-title patch from open responses and AcpUpdateMapper callbacks.
@@ -675,7 +743,7 @@ export class AcpBackendSession implements BackendSession {
   }
   /** AcpAdapter routes session/update here: retain bounded load snapshots without replay, or await live projection.
    * Correlated updates require an observed start; unsupported uncorrelated execution updates reject routing. */
-  async update(data: Record<string, unknown>): Promise<void> {
+  async update(data: Record<string, unknown>, metadata: Record<string, unknown>): Promise<void> {
     if (this.hydrating) {
       this.captureLoadedUpdate(data);
       return;
@@ -692,7 +760,13 @@ export class AcpBackendSession implements BackendSession {
       }
       if (!isSessionUpdate(data, 'correlated')) throw new HarnessSdkError('NATIVE_CORRELATION_UNSUPPORTED');
     }
-    if (!isSessionUpdate(data)) await this.ensureStandardStarted();
+    if (await this.adapter.vendorPromptUpdate(this, data, metadata)) return;
+    if (!isSessionUpdate(data)) {
+      const nativeTurnId = this.activeTurn && this.adapter.promptEchoId(data, metadata, this.activeTurn);
+      await this.ensureStandardStarted(nativeTurnId);
+      // The initiating input is already known to the caller. Its echo establishes identity.
+      if (nativeTurnId) return;
+    }
     await this.mapper.update(data);
   }
   /** Track the create before invoking the host so disposal can release its eventual terminal. */
@@ -750,16 +824,29 @@ export class AcpBackendSession implements BackendSession {
       case 'session/interrupt': await this.adapter.agent.notify('session/cancel', { sessionId: this.nativeId }); result = { accepted: true }; break;
       case 'session/config/set': result = await this.setConfiguration((params as AhpRequestMap['session/config/set']).patch); break;
       case 'session/close': {
+        await this.adapter.releaseVendorSession(this);
         if (this.adapter.nativeCapabilities.sessionCapabilities?.close != null) await this.adapter.call('session/close', { sessionId: this.nativeId });
         this.nativeClosed = true;
         result = { closed: true, observationClosed: true, executionStopped: 'unconfirmed' }; break;
       }
-      case 'session/revert': return this.extension('revert', method, params);
-      case 'history/read': return this.extension('history', method, params);
+      case 'session/revert': {
+        const reverted = await this.adapter.revertNative(params as AhpRequestMap['session/revert']);
+        if (reverted) return reverted as AhpResultMap[M];
+        return this.extension('revert', method, params);
+      }
+      case 'history/read': {
+        const history = await this.adapter.historyNative(params as AhpRequestMap['history/read']);
+        if (history) return history as AhpResultMap[M];
+        return this.extension('history', method, params);
+      }
       case 'goal/set': return this.goal('set', method, params);
       case 'goal/clear': return this.goal('clear', method, params);
       case 'goal/pause': case 'goal/resume': throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
-      case 'compact/start': return this.extension('compact', method, params);
+      case 'compact/start': {
+        const compacted = await this.adapter.compactNative(params as AhpRequestMap['compact/start']);
+        if (compacted) return compacted as AhpResultMap[M];
+        return this.extension('compact', method, params);
+      }
       case 'review/start': return this.submitReview(params as AhpRequestMap['review/start']) as Promise<AhpResultMap[M]>;
       case 'interaction/respond': case 'interaction/cancel': throw new HarnessSdkError('INTERACTION_EXPIRED');
     }
@@ -777,8 +864,10 @@ export class AcpBackendSession implements BackendSession {
       try {
         await Promise.allSettled(this.terminalCreations);
         const operations: Promise<unknown>[] = [...this.terminals].map(terminalId => Promise.resolve().then(() => this.adapter.options.terminal?.releaseTerminal({ sessionId: this.nativeId, terminalId })));
+        const vendorRelease = this.adapter.releaseVendorSession(this);
+        operations.push(vendorRelease);
         if (this.nativeAcquired && !this.nativeClosed && this.adapter.connected && this.adapter.nativeCapabilities.sessionCapabilities?.close != null) {
-          operations.push(this.adapter.call('session/close', { sessionId: this.nativeId }));
+          operations.push(vendorRelease.catch(() => {}).then(() => this.adapter.call('session/close', { sessionId: this.nativeId })));
         }
         assertResourcesReleased(await Promise.allSettled(operations));
       } finally {
@@ -799,6 +888,7 @@ export class AcpBackendSession implements BackendSession {
   private standardSubmissionId?: string;
   /** Standard/legacy lane identity; v2 executions are tracked independently. */
   activeTurn: string | undefined;
+  private observedNativeTurn?: string;
   private readonly mapper: AcpUpdateMapper;
 
   private releasing?: Promise<void>;
@@ -878,6 +968,7 @@ export class AcpBackendSession implements BackendSession {
   /** Reserve the uncorrelated ACP lane before review or prompt dispatch; reject overlapping submissions. */
   private beginStandardSubmission(submissionId: string): string {
     if (this.activeTurn) throw new HarnessSdkError('NATIVE_CORRELATION_UNSUPPORTED');
+    if (this.nativeStartedTurnIds.size || this.adapter.vendorPromptPending(this)) throw new HarnessSdkError('SESSION_BUSY');
     this.activeTurn = randomUUID();
     this.standardSubmissionId = submissionId;
     this.standardTurnStarted = false;
@@ -915,10 +1006,12 @@ export class AcpBackendSession implements BackendSession {
     if (typeof outputSchema === 'boolean') throw new HarnessSdkError('INVALID_PARAMS', 'Native ACP outputSchema must be a JSON object');
     const ahp = Object.keys(this.adapter.extension.methods).length > 0;
     const turnId = this.beginStandardSubmission(start.submissionId);
+    const vendorMeta = this.adapter.promptMetadata(turnId);
     try {
       const completed = await this.adapter.agent.request('session/prompt', {
         sessionId: this.nativeId, prompt: input(start.input),
-        ...(ahp || outputSchema !== undefined ? { _meta: {
+        ...(ahp || vendorMeta || outputSchema !== undefined ? { _meta: {
+          ...vendorMeta,
           ...(ahp ? { ahp: { version: 1, turnId } } : {}),
           ...(outputSchema !== undefined ? { outputSchema } : {}),
         } } : {}),
@@ -1017,6 +1110,14 @@ export class AcpBackendSession implements BackendSession {
     removeExtensionCapability(this.capabilities, key);
     this.capabilityRevision++;
     if (this.nativeAcquired) await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
+  }
+
+  /** Withdraw a vendor extension from a live session when its RPC is unavailable. */
+  async withdrawCapabilityExtension(name: string): Promise<void> {
+    if (!this.acceptsPeerTraffic || !this.capabilities.extensions?.some(extension => extension.name === name)) return;
+    this.capabilities.extensions = this.capabilities.extensions.filter(extension => extension.name !== name);
+    this.capabilityRevision++;
+    await this.sink.emit({ type: 'session/state', payload: this.snapshot() });
   }
 }
 

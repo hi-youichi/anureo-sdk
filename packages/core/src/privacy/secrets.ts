@@ -32,10 +32,14 @@ export class SecretRedactor {
   rememberResponse(request: InteractionRequested, response: InteractionResponse): void {
     if (request.kind === "userInput" && response.kind === "userInput") {
       for (const question of request.questions) {
-        if (question.secret) this.remember(response.answers[question.id]);
+        if (question.secret) {
+          this.remember(response.answers[question.id]);
+          this.remember(response.notes?.[question.id]);
+        }
       }
       if (request.schema !== undefined) {
         this.fromSchema(request.schema, response.answers, { root: request.schema, depth: 0 });
+        if (response.notes) this.fromSchema(request.schema, response.notes, { root: request.schema, depth: 0 });
       }
     }
     if (request.kind === "elicitation" && response.kind === "elicitation" && response.content && request.schema !== undefined) {
@@ -192,7 +196,13 @@ export class SecretRedactor {
         questions: common.questions.map((question) => ({
           ...question,
           prompt: this.text(question.prompt),
-          ...(question.options ? { options: question.options.map((option) => ({ ...option, label: this.text(option.label) })) } : {}),
+          ...(question.header !== undefined ? { header: this.text(question.header) } : {}),
+          ...(question.options ? { options: question.options.map((option) => ({
+            ...option,
+            label: this.text(option.label),
+            ...(option.description !== undefined ? { description: this.text(option.description) } : {}),
+            ...(option.preview !== undefined ? { preview: this.text(option.preview) } : {}),
+          })) } : {}),
         })),
       };
       case "elicitation": return { ...common, ...(common.message ? { message: this.text(common.message) } : {}) };

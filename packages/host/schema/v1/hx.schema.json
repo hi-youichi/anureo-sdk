@@ -1208,6 +1208,9 @@
     "HxTurnSteerParams": {
       "type": "object",
       "properties": {
+        "delivery": {
+          "const": "session"
+        },
         "sessionId": {
           "type": "string",
           "minLength": 1
@@ -2113,6 +2116,1504 @@
       ],
       "additionalProperties": false
     },
+    "HxNativeMcpSetupField": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "text",
+            "secret",
+            "select"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "type",
+        "required"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpServer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "enum": [
+            "local",
+            "managed"
+          ]
+        },
+        "transport": {
+          "enum": [
+            "stdio",
+            "http",
+            "managedGateway"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "initializing",
+            "setup-required",
+            "unavailable",
+            "blocked"
+          ]
+        },
+        "authRequired": {
+          "type": "boolean"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "enabled"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "setup": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeMcpSetupField"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "tools"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpCatalog": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeMcpServer"
+          }
+        },
+        "resolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpListParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "refresh": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpListResult": {
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "$ref": "#/$defs/HxNativeMcpCatalog"
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canManage": {
+          "type": "boolean"
+        },
+        "hostManaged": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "catalog",
+        "bindingGeneration",
+        "canManage",
+        "hostManaged"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpAuthStatusResult": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "name",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpResourceParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "sessionId",
+        "server",
+        "uri"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpResourceResult": {
+      "type": "object",
+      "properties": {
+        "contents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "mimeType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "text": {
+                "type": "string"
+              },
+              "blob": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "contents"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "toggle"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "server",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "toggle-tool"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "server",
+            "tool",
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "authorize"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "server"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "setup"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "values": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "action",
+            "server",
+            "values"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "upsert"
+            },
+            "server": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "http"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "headers": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "name",
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "server"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "delete"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "server"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeMcpCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeMcpCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpReplaceParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpReceipt": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "applied",
+            "authenticated",
+            "setup-required"
+          ]
+        },
+        "catalog": {
+          "$ref": "#/$defs/HxNativeMcpCatalog"
+        },
+        "setup": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeMcpSetupField"
+          }
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeMcpCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeMcpReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeTerminalExit": {
+      "type": "object",
+      "properties": {
+        "exitCode": {
+          "anyOf": [
+            { "type": "integer" },
+            { "type": "null" }
+          ]
+        },
+        "signal": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "exitCode"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminal": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "running",
+            "exited",
+            "unavailable"
+          ]
+        },
+        "backgrounded": {
+          "type": "boolean"
+        },
+        "outputOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exit": {
+          "$ref": "#/$defs/HxNativeTerminalExit"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "status",
+        "backgrounded"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalListParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeForegroundShell": {
+      "type": "object",
+      "properties": {
+        "toolCallId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 }
+      },
+      "required": ["toolCallId", "label"],
+      "additionalProperties": false
+    },
+    "HxNativeUsageModel": {
+      "type": "object",
+      "required": [
+        "modelId",
+        "inputTokens",
+        "outputTokens",
+        "totalTokens",
+        "costIsPartial"
+      ],
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cachedReadTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheCreationTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reasoningTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "modelCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "apiDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costUsdTicks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costIsPartial": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HxNativeSessionUsage": {
+      "type": "object",
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "totalTokens",
+        "costIsPartial",
+        "usageIsIncomplete",
+        "models"
+      ],
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cachedReadTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheCreationTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reasoningTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "modelCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "apiDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costUsdTicks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "costIsPartial": {
+          "type": "boolean"
+        },
+        "numTurns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "usageIsIncomplete": {
+          "type": "boolean"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeUsageModel"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "HxNativeSessionUsageResult": {
+      "type": "object",
+      "required": [
+        "bindingGeneration",
+        "usage"
+      ],
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "usage": {
+          "$ref": "#/$defs/HxNativeSessionUsage"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HxNativeTerminalListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canControl": {
+          "type": "boolean"
+        },
+        "foreground": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HxNativeForegroundShell" }
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeTerminal"
+          }
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canControl",
+        "terminals"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalOutputParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "terminalId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "terminalId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalOutputResult": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "terminal": {
+          "$ref": "#/$defs/HxNativeTerminal"
+        }
+      },
+      "required": [
+        "output",
+        "truncated",
+        "terminal"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalWaitParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "terminalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "sessionId",
+        "terminalId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeBackgroundShellParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "projectId": { "type": "string", "minLength": 1 },
+        "bindingGeneration": { "type": "integer", "minimum": 1 },
+        "idempotencyKey": { "type": "string", "minLength": 1 },
+        "toolCallId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["sessionId", "bindingGeneration", "idempotencyKey", "toolCallId"],
+      "additionalProperties": false
+    },
+    "HxNativeBackgroundShellReceipt": {
+      "type": "object",
+      "properties": {
+        "status": { "enum": ["background-requested", "backgrounded"] },
+        "taskId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["status"],
+      "additionalProperties": false
+    },
+    "HxNativeBackgroundShellResult": {
+      "allOf": [
+        { "$ref": "#/$defs/OperationResult" },
+        { "type": "object", "properties": { "result": { "$ref": "#/$defs/HxNativeBackgroundShellReceipt" } } }
+      ]
+    },
+    "HxNativeTerminalStartParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 16384
+              },
+              "maxItems": 128
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "outputByteLimit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 262144
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "start"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "terminalId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "enum": [
+            "background",
+            "stop",
+            "release"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "terminalId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "backgrounded",
+            "stop-requested",
+            "already-exited",
+            "released"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTerminalStartResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeTerminal"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeTerminalCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeTerminalCommandReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "stopped"
+          ]
+        },
+        "exitCode": {
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endedAt": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTasksListParams": {
+      "$ref": "#/$defs/HxQueueGetParams"
+    },
+    "HxNativeTasksListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeTask"
+          }
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "tasks"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTasksStopParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "taskId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTaskStopReceipt": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "stop-requested",
+            "already-finished"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTasksStopResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeTaskStopReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeQueueEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "text": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lastEditor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "text",
+        "position",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeQueueSnapshot": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeQueueEntry"
+          }
+        },
+        "runningPromptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runningText": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeQueueCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "edit"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expectedVersion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "newText": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "expectedVersion",
+            "newText"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expectedVersion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "expectedVersion"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "interject"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expectedVersion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "newText": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "expectedVersion"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "reorder"
+            },
+            "orderedIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "action",
+            "orderedIds"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "clear"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "hold_edit"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "release_edit"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeQueueCommandReceipt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "observed"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/HxNativeQueueSnapshot"
+            },
+            "delivery": {
+              "enum": [
+                "interjected",
+                "running",
+                "prioritized"
+              ]
+            }
+          },
+          "required": [
+            "status",
+            "snapshot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "sent"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeQueueGetParams": {
+      "$ref": "#/$defs/HxQueueGetParams"
+    },
+    "HxNativeQueueGetResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "snapshot": {
+          "$ref": "#/$defs/HxNativeQueueSnapshot"
+        }
+      },
+      "required": [
+        "bindingGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeQueueCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeQueueCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeQueueCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeQueueCommandReceipt"
+            }
+          }
+        }
+      ]
+    },
     "HxQueueGetParams": {
       "type": "object",
       "properties": {
@@ -2515,6 +4016,9 @@
     "HxQueueSteerParams": {
       "type": "object",
       "properties": {
+        "delivery": {
+          "const": "session"
+        },
         "sessionId": {
           "type": "string",
           "minLength": 1
@@ -3240,6 +4744,234 @@
       ],
       "additionalProperties": false
     },
+    "HxSubagentControls": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cancellable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "messageable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "cancellable",
+        "messageable"
+      ],
+      "additionalProperties": false
+    },
+    "HxSubagentsGetParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "childSessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "childSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxSubagentsGetResult": {
+      "type": "object",
+      "properties": {
+        "subagent": {
+          "$ref": "#/$defs/HxSubagent"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "turnCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolCallCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokensUsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextWindowTokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextUsagePct": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "subagent"
+      ],
+      "additionalProperties": false
+    },
+    "HxSubagentsCancelParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "childSessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "childSessionId",
+        "bindingGeneration",
+        "idempotencyKey"
+      ],
+      "additionalProperties": false
+    },
+    "HxSubagentsMessageParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "childSessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "delivery": {
+          "enum": [
+            "steer",
+            "queue"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "childSessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "text",
+        "delivery"
+      ],
+      "additionalProperties": false
+    },
+    "HxSubagentsCancelResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "cancel-requested",
+                    "already-finished"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "HxSubagentsMessageResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "accepted"
+                },
+                "messageId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "status",
+                "messageId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "HxSubagentsListResult": {
       "type": "object",
       "properties": {
@@ -3248,6 +4980,9 @@
           "items": {
             "$ref": "#/$defs/HxSubagent"
           }
+        },
+        "controls": {
+          "$ref": "#/$defs/HxSubagentControls"
         }
       },
       "required": [
@@ -3380,6 +5115,10 @@
       "HxSessionGetParams",
       "HxSessionGetResult"
     ],
+    "hx.session.nativeUsage": [
+      "HxSessionGetParams",
+      "HxNativeSessionUsageResult"
+    ],
     "hx.session.list": [
       "HxSessionListParams",
       "HxSessionListResult"
@@ -3484,6 +5223,66 @@
       "HxEventsUnsubscribeParams",
       "HxEventsUnsubscribeResult"
     ],
+    "hx.nativeMcp.list": [
+      "HxNativeMcpListParams",
+      "HxNativeMcpListResult"
+    ],
+    "hx.nativeMcp.authStatus": [
+      "HxNativeTasksListParams",
+      "HxNativeMcpAuthStatusResult"
+    ],
+    "hx.nativeMcp.readResource": [
+      "HxNativeMcpResourceParams",
+      "HxNativeMcpResourceResult"
+    ],
+    "hx.nativeMcp.command": [
+      "HxNativeMcpCommandParams",
+      "HxNativeMcpCommandResult"
+    ],
+    "hx.nativeMcp.replace": [
+      "HxNativeMcpReplaceParams",
+      "HxNativeMcpCommandResult"
+    ],
+    "hx.nativeTerminals.list": [
+      "HxNativeTerminalListParams",
+      "HxNativeTerminalListResult"
+    ],
+    "hx.nativeTerminals.output": [
+      "HxNativeTerminalOutputParams",
+      "HxNativeTerminalOutputResult"
+    ],
+    "hx.nativeTerminals.wait": [
+      "HxNativeTerminalWaitParams",
+      "HxNativeTerminal"
+    ],
+    "hx.nativeTerminals.start": [
+      "HxNativeTerminalStartParams",
+      "HxNativeTerminalStartResult"
+    ],
+    "hx.nativeTerminals.backgroundShell": [
+      "HxNativeBackgroundShellParams",
+      "HxNativeBackgroundShellResult"
+    ],
+    "hx.nativeTerminals.command": [
+      "HxNativeTerminalCommandParams",
+      "HxNativeTerminalCommandResult"
+    ],
+    "hx.nativeTasks.list": [
+      "HxNativeTasksListParams",
+      "HxNativeTasksListResult"
+    ],
+    "hx.nativeTasks.stop": [
+      "HxNativeTasksStopParams",
+      "HxNativeTasksStopResult"
+    ],
+    "hx.nativeQueue.get": [
+      "HxNativeQueueGetParams",
+      "HxNativeQueueGetResult"
+    ],
+    "hx.nativeQueue.command": [
+      "HxNativeQueueCommandParams",
+      "HxNativeQueueCommandResult"
+    ],
     "hx.queue.get": [
       "HxQueueGetParams",
       "HxQueueGetResult"
@@ -3571,6 +5370,18 @@
     "hx.catalog.refresh": [
       "HxCatalogRefreshParams",
       "HxCatalogRefreshResult"
+    ],
+    "hx.subagents.get": [
+      "HxSubagentsGetParams",
+      "HxSubagentsGetResult"
+    ],
+    "hx.subagents.cancel": [
+      "HxSubagentsCancelParams",
+      "HxSubagentsCancelResult"
+    ],
+    "hx.subagents.message": [
+      "HxSubagentsMessageParams",
+      "HxSubagentsMessageResult"
     ],
     "hx.subagents.list": [
       "HxSubagentsListParams",

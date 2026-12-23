@@ -28,3 +28,4 @@ export { configure, configureSync, dispose, disposeSync, drain, getLogger, reset
 export type { Config, LogLevel, LogRecord, Logger, Sink } from '@logtape/logtape';
 /** Explicit unattended approval policy for hosts; never enabled by Client automatically. */
 export { approveWithNarrowestScope } from './lifecycle/approval';
+export { OUTPUT_SERVER_NAME } from './structured-output/tool';

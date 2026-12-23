@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AhpEvent,JsonObject,SessionBinding,SessionState,HistoryPage,McpServer,GoalState,Usage } from "@anureo/protocol";
 import { publicEvent,publicInteraction,publicValue } from "@anureo/protocol";
 import type { PublicSession,PublicInteraction,HostEvent,OperationResult,EventPage } from "./legacy-protocol";
+import { validateHxResult } from "./legacy-protocol";
 import { HostError } from "./errors";
 import { publicQueue,queuePending,type StoredQueueState,type StoredQueueItem } from "./queue";
 
@@ -206,6 +207,12 @@ export class SqliteHostStore {
         session.goal=safe.payload;
       } else if(safe.type==="session/metadata") {
         this.applyMetadata(session,safe.payload);
+      } else if(safe.type==="extension"&&safe.payload.name==="x-anureo/grok-tasks"&&safe.payload.version==="1"&&safe.payload.method==="tasks/changed") {
+        const data=safe.payload.data;
+        if(data&&typeof data==="object"&&!Array.isArray(data)){
+          const snapshot={bindingGeneration:session.bindingGeneration??1,tasks:data.tasks};
+          try{validateHxResult("hx.nativeTasks.list",snapshot);session.backgroundTaskCount=snapshot.tasks.filter(task=>task.status==="running").length;}catch{}
+        }
       } else if(safe.type==="turn/started") {
         session.activeTurnId=safe.payload.turnId;session.status="running";
         this.db.query("INSERT INTO hx_turns(session_id,turn_id,native_turn_id,status,execution_state) VALUES(?,?,?,'running','running') ON CONFLICT(session_id,turn_id) DO UPDATE SET native_turn_id=COALESCE(excluded.native_turn_id,hx_turns.native_turn_id)").run(id,safe.payload.turnId,safe.payload.nativeTurnId??null);
@@ -214,7 +221,9 @@ export class SqliteHostStore {
         if(old?.terminal_host_seq!==null && old?.terminal_host_seq!==undefined){committed=undefined;return;}
         const unknown=safe.payload.error?.outcomeUnknown===true;
         this.db.query("INSERT INTO hx_turns(session_id,turn_id,status,execution_state,terminal_host_seq) VALUES(?,?,?,?,?) ON CONFLICT(session_id,turn_id) DO UPDATE SET status=excluded.status,execution_state=excluded.execution_state,terminal_host_seq=excluded.terminal_host_seq").run(id,safe.payload.turnId,safe.payload.status,unknown?"unknown":"stopped",hostSeq);
-        session.status=unknown?"recoveryRequired":"ready";delete session.activeTurnId;
+        if(!session.activeTurnId||session.activeTurnId===safe.payload.turnId){
+          session.status=unknown?"recoveryRequired":"ready";delete session.activeTurnId;
+        }else if(unknown)session.status="recoveryRequired";
       } else if(safe.type==="interaction/requested") {
         this.saveInteraction(id,{interactionId:safe.payload.interactionId,revision:0,state:"pending",request:publicInteraction(safe.payload)});
       } else if(safe.type==="interaction/resolved") {
@@ -239,7 +248,11 @@ export class SqliteHostStore {
     const row=this.db.query("SELECT native_turn_id,binding_generation FROM hx_turns WHERE session_id=? AND turn_id=?").get(sessionId,boundary.turnId) as {native_turn_id:string|null;binding_generation:number}|null;
     if(!row)throw new HostError("TURN_NOT_FOUND",`TURN_NOT_FOUND ${boundary.turnId} rows=${JSON.stringify(this.db.query("SELECT turn_id FROM hx_turns WHERE session_id=?").all(sessionId))}`);
     if(row.binding_generation!==(this.session(sessionId).bindingGeneration??1))throw new HostError("BOUNDARY_GENERATION_MISMATCH");
-    return {...boundary,...(row.native_turn_id?{nativeTurnId:row.native_turn_id}:{})};
+    return {turnId:boundary.turnId,relation:boundary.relation,...(row.native_turn_id?{nativeTurnId:row.native_turn_id}:{})};
+  }
+  hasNativeHistoryTurn(sessionId:string,turnId:string,bindingGeneration:number):boolean {
+    return Boolean(this.db.query(`SELECT 1 FROM hx_turns WHERE session_id=? AND turn_id=? AND binding_generation=?
+      AND execution_state='history' AND native_turn_id IS NOT NULL`).get(sessionId,turnId,bindingGeneration));
   }
   lastStoppedTurn(sessionId: string, bindingGeneration: number): string | undefined {
     const row = this.db.query(`
@@ -253,7 +266,7 @@ export class SqliteHostStore {
     const row=(turnId?this.db.query("SELECT native_turn_id FROM hx_turns WHERE session_id=? AND turn_id=?").get(sessionId,turnId):this.db.query("SELECT native_turn_id FROM hx_turns WHERE session_id=? AND execution_state IN ('running','unknown') ORDER BY rowid DESC LIMIT 1").get(sessionId)) as {native_turn_id:string|null}|null;
     return row?.native_turn_id??undefined;
   }
-  executionTurnMap(sessionId: string, bindingGeneration: number): Map<string, string> {
+  executionTurnMap(sessionId: string, bindingGeneration: number, includeInheritedHistory = false): Map<string, string> {
     // Older history reads could create extra rows for the same execution after resume.
     // Restore only unambiguous associations recorded by the live lifecycle.
     const rows = this.db.query(`
@@ -261,7 +274,18 @@ export class SqliteHostStore {
       WHERE session_id = ? AND binding_generation = ? AND execution_state <> 'history' AND native_turn_id IS NOT NULL
       GROUP BY native_turn_id HAVING COUNT(*) = 1
     `).all(sessionId, bindingGeneration) as { native_turn_id: string; turn_id: string }[];
-    return new Map(rows.map(row => [row.native_turn_id, row.turn_id]));
+    const result = new Map(rows.map(row => [row.native_turn_id, row.turn_id]));
+    if (includeInheritedHistory) {
+      // A branch can display a parent's turn before it has a local execution row.
+      // Keep that published identity after the branch's next attachment.
+      const inherited = this.db.query(`
+        SELECT native_turn_id, MIN(turn_id) AS turn_id FROM hx_turns
+        WHERE session_id = ? AND binding_generation = ? AND execution_state = 'history' AND native_turn_id IS NOT NULL
+        GROUP BY native_turn_id HAVING COUNT(*) = 1
+      `).all(sessionId, bindingGeneration) as { native_turn_id: string; turn_id: string }[];
+      for (const row of inherited) if (!result.has(row.native_turn_id)) result.set(row.native_turn_id, row.turn_id);
+    }
+    return result;
   }
   indexHistory(sessionId:string,page:HistoryPage):void {
     this.db.transaction(()=>{

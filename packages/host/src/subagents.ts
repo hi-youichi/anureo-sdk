@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { HistoryPage, Item, NativeRef } from '@anureo/protocol'
-import type { HxSubagent } from './legacy-protocol'
+import type { Client } from '@anureo/sdk'
+import type { HxSubagent, HxSubagentsGetResult, HxSubagentsCancelResult, HxSubagentsMessageResult } from './legacy-protocol'
 import type { HarnessStore, SessionRecord } from './store'
 import { HostError } from './errors'
 
@@ -28,12 +29,27 @@ export type SubagentDiscoveryPort = (context: { parentNativeRef: NativeRef; cwd:
   id: string; parentThreadId?: string; name?: string; task?: string
 }>>
 
+export type NativeSubagentSnapshot = Omit<HxSubagentsGetResult, 'subagent'> & {
+  childSessionId: string
+  name: string
+  status: HxSubagent['status']
+  canMessage: boolean
+}
+
+export interface LiveSubagentPort {
+  list(client: Client, sessionId: string): Promise<NativeSubagentSnapshot[]>
+  get(client: Client, sessionId: string, childSessionId: string): Promise<NativeSubagentSnapshot>
+  history(client: Client, sessionId: string, childSessionId: string, params: { cursor?: string; limit?: number }): Promise<HistoryPage>
+  cancel(client: Client, sessionId: string, childSessionId: string): Promise<NonNullable<HxSubagentsCancelResult['result']>>
+  message(client: Client, sessionId: string, childSessionId: string, text: string, queue: boolean): Promise<NonNullable<HxSubagentsMessageResult['result']>>
+}
+
 export function publicSubagents(record: SessionRecord, canRead: (runtimeConfigId: string) => boolean): HxSubagent[] {
   return [...(record.nativeSubagents ?? []).map(child => ({ ...child.summary, canOpen: canRead(child.runtimeConfigId) })), ...(record.inlineSubagents ?? []).map(child => ({ ...child.summary, canOpen: true }))]
 }
 
 /** Register a sanitized structured identity, scoped to the parent's binding generation. */
-export function registerSubagent(store: HarnessStore, record: SessionRecord, item: Extract<Item, { type: 'subagent' }>, canOpen: boolean, parentTurnId?: string, preserveLifecycle = false): { item: Item; summary?: HxSubagent; changed: boolean } {
+export function registerSubagent(store: HarnessStore, record: SessionRecord, item: Extract<Item, { type: 'subagent' }>, canOpen: boolean, parentTurnId?: string, preserveLifecycle = false, nativeStatus?: HxSubagent['status']): { item: Item; summary?: HxSubagent; changed: boolean } {
   const { coworkSubagent: _untrusted, ...extensions } = item.extensions ?? {}
   const parentNativeRef = record.binding.nativeRef
   if (!parentNativeRef && record.capabilities?.subagents?.events === 'nested' && !item.parentItemId && parentTurnId) {
@@ -70,7 +86,7 @@ export function registerSubagent(store: HarnessStore, record: SessionRecord, ite
     ...(parentTurnId && !existing?.summary.parentTurnId ? { parentTurnId } : {}),
     ...(item.task !== undefined ? { task: item.task } : {}),
     // Historical spawn records and repeated discovery cannot rewind a later live state.
-    status: preserveLifecycle && existing ? existing.summary.status : item.state === 'pending' ? 'running' : item.state,
+    status: preserveLifecycle && existing ? existing.summary.status : nativeStatus ?? (item.state === 'pending' ? 'running' : item.state),
     canOpen, updatedAt: existing?.summary.updatedAt ?? now,
   }
   const changed = !existing || JSON.stringify(summary) !== JSON.stringify(existing.summary)

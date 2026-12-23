@@ -2,7 +2,14 @@
 export { AcpAdapter, AcpBackendSession, createAcpAdapter } from './adapter';
 export { createAntigravityAcpAdapter, type AntigravityAcpOptions } from './antigravity';
 export { createDshAcpAdapter, type DshAcpOptions } from './dsh';
-export { createGrokBuildAcpAdapter, type GrokBuildAcpOptions } from './grok-build';
+export { createGrokBuildAcpAdapter, type GrokBuildAcpAdapter, type GrokBuildAcpOptions } from './grok-build';
+export type { GrokQueueCommand, GrokQueueCommandResult, GrokQueueEntry, GrokQueueSnapshot } from './grok-events';
+export type { GrokBackgroundTask, GrokBackgroundTaskStopReceipt } from './grok-tasks';
+export type { GrokSubagent, GrokSubagentCancelReceipt, GrokSubagentMessageReceipt } from './grok-subagents';
+export type { GrokMcpAuthStatus, GrokMcpCatalog, GrokMcpCommand, GrokMcpReceipt, GrokMcpResource, GrokMcpServer, GrokMcpSetupField, GrokMcpToolResult } from './grok-mcp';
+export type { GrokTerminal, GrokTerminalStart, GrokTerminalOutput, GrokTerminalExit, GrokTerminalAction, GrokTerminalActionResult } from './grok-terminals';
+export type { GrokForegroundShell, GrokShellBackgroundResult } from './grok-terminals';
+export type { GrokSessionUsage, GrokUsageTotals } from './grok-usage';
 export type {
   AcpAdapterOptions, AcpAuthenticateOptions, AcpChannel, AcpFileSystemPort, AcpPermissionContext,
   AcpPermissionDecision, AcpPermissionPolicy, AcpTerminalPort,

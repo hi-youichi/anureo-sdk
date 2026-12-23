@@ -3,7 +3,7 @@ import { createOwnedSwarmClient } from "./swarm-client";
 import { loadProjectBeeProfiles } from "./swarm-profiles";
 import { swarmComposeOptions } from "./swarm-workflows";
 import type { SwarmComposeOptions } from "@anureo/adapter-swarm";
-import { publicSubagents, registerSubagent, inlineSubagentHistory, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
+import { publicSubagents, registerSubagent, inlineSubagentHistory, type LiveSubagentPort, type NativeSubagentSnapshot, type SubagentTurn, type SubagentHistoryPort, type SubagentDiscoveryPort } from './subagents';
 import type { CatalogWorker,CatalogDiagnostic } from "./catalog-worker";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -13,8 +13,12 @@ import { SecretRedactor,type Client,type Session } from "@anureo/sdk";
 import { HarnessSdkError } from "@anureo/sdk";
 import { clientInteractionCapture } from "./interaction-capture";
 import { assertDefinition,publicValue,assertInteractionResponse,assertResult, type Item,type Capabilities,type JsonObject,type JsonValue,type AhpEvent,type SessionOpenParams,type InteractionResponse,type Boundary,type RevertScope,type InputBlock,type McpServer,type JsonSchema } from "@anureo/protocol";
-import { isHxMethod,validateHxRequest,validateHxResult,type HxMethod,type HxRequestMap,type HxResultMap,type OperationResult,type HostEvent,type HxContextReference,type HxHarnessChangedNotification,type HxQueueState } from "./legacy-protocol";
+import { isHxMethod,validateHxRequest,validateHxResult,type HxMethod,type HxRequestMap,type HxResultMap,type OperationResult,type HostEvent,type HxContextReference,type HxHarnessChangedNotification,type HxQueueState,type HxNativeQueueCommand,type HxNativeQueueCommandReceipt,type HxNativeQueueSnapshot,type HxSubagent } from "./legacy-protocol";
 import type { HarnessStore, SessionRecord } from "./store";
+import type { HxNativeTask, HxNativeTaskStopReceipt } from "./legacy-protocol";
+import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpCommand, HxNativeMcpReceipt, HxNativeMcpResourceResult } from "./legacy-protocol";
+import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
+import type { HxNativeBackgroundShellReceipt, HxNativeForegroundShell, HxNativeSessionUsage } from "./legacy-protocol";
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -25,10 +29,36 @@ import { cancelQueueItem,publicQueue,queueRemoval,restoreQueueItem,type StoredQu
 import { assertWorkspaceMutable,type WorkspacePort,type WorkspaceRequest,type WorkspaceAllocation,type WorkspaceStopEvidence } from "./workspaces";
 
 export type Role="viewer"|"member"|"maintainer";
-export interface Principal {userId:string;mode:"on"|"off";isAdmin?:boolean;service?:boolean}
+export interface Principal {userId:string;mode:"on"|"off";isAdmin?:boolean;service?:boolean;sessionCredential?:boolean}
 export type HostConnection = import("./rpc").HostConnection<Principal>;
 export type RuntimeAuthStatus="unknown"|"required"|"ready";
 export interface RuntimeRegistration {
+  readNativeUsage?:(client:Client,sessionId:string)=>Promise<HxNativeSessionUsage>;
+  nativeTerminals?:{
+    list:(client:Client,sessionId:string)=>Promise<HxNativeTerminal[]>;
+    foreground:(client:Client,sessionId:string)=>HxNativeForegroundShell[];
+    output:(client:Client,sessionId:string,terminalId:string)=>Promise<HxNativeTerminalOutputResult>;
+    wait:(client:Client,sessionId:string,terminalId:string,timeoutMs?:number)=>Promise<HxNativeTerminal>;
+    start:(client:Client,sessionId:string,start:HxNativeTerminalStartParams["start"])=>Promise<HxNativeTerminal>;
+    command:(client:Client,sessionId:string,terminalId:string,action:HxNativeTerminalCommandParams["action"])=>Promise<HxNativeTerminalCommandReceipt>;
+    backgroundShell:(client:Client,sessionId:string,toolCallId:string)=>Promise<HxNativeBackgroundShellReceipt>;
+  };
+  nativeMcp?:{
+    list:(client:Client,sessionId:string,refresh:boolean)=>Promise<HxNativeMcpCatalog>;
+    authStatus:(client:Client,sessionId:string)=>Promise<HxNativeMcpAuthStatusResult>;
+    readResource:(client:Client,sessionId:string,server:string,uri:string)=>Promise<HxNativeMcpResourceResult>;
+    command:(client:Client,sessionId:string,command:HxNativeMcpCommand)=>Promise<HxNativeMcpReceipt>;
+    replace:(client:Client,sessionId:string,servers:McpServer[])=>Promise<HxNativeMcpReceipt>;
+  };
+  liveSubagents?:LiveSubagentPort;
+  nativeTasks?:{
+    list:(client:Client,sessionId:string)=>Promise<HxNativeTask[]>;
+    stop:(client:Client,sessionId:string,taskId:string)=>Promise<HxNativeTaskStopReceipt>;
+  };
+  nativeQueue?:{
+    get:(client:Client,sessionId:string)=>HxNativeQueueSnapshot|undefined;
+    command:(client:Client,sessionId:string,command:HxNativeQueueCommand)=>Promise<HxNativeQueueCommandReceipt>;
+  };
   discoverSubagents?:SubagentDiscoveryPort;
   readSubagentHistory?:SubagentHistoryPort;
   /** Release shared read-only subagent resources owned by this registration. */
@@ -36,6 +66,8 @@ export interface RuntimeRegistration {
   id:string;adapterId:string;providerId?:string;name?:string;authStatus?:RuntimeAuthStatus;version?:string;capabilities?:Capabilities;available?:boolean;reason?:string;maxConcurrency?:number;ownedRuntime?:boolean;
   /** Builds one Client per live session; createClient initializes and negotiates native-lifecycle before anything opens on it. */
   create:(context?:{commandOutputPrivacy:SecretRedactor})=>Client|Promise<Client>;
+  /** Offer input to the live session, which can queue it beyond the current turn. */
+  interject?:(context:{client:Client;sessionId:string;input:readonly InputBlock[];interjectionId:string})=>Promise<{status:"queued"}>;
   catalogScope?:string;catalogFingerprint?:string;catalogWorker?:()=>CatalogWorker;
   models?:()=>Promise<{id:string;name:string;isDefault?:boolean;group?:"primary"|"more";effortLevels?:string[];defaultEffort?:string;supportsFast?:boolean}[]>;
   getAuthStatus?:()=>Promise<RuntimeAuthStatus>;
@@ -103,11 +135,14 @@ export interface HostOptions {
   resolveInput?:(context:{sessionId:string;projectId:string;cwd:string;input:InputBlock[];references:HxContextReference[]})=>Promise<InputBlock[]>;
 }
 interface RuntimeMcpBinding {servers:readonly McpServer[];release():void}
-interface LiveSession {client:Client;session:Session;reader:AsyncIterator<AhpEvent>;pump:Promise<void>;runtimeConfigId:string;registration:RuntimeRegistration;bindingGeneration:number;nativeTurnToCanonical:Map<string,string>;pendingCanonical:string[];streamSeqs:Map<string,number>;mcp?:RuntimeMcpBinding}
+interface LiveSession {client:Client;session:Session;reader:AsyncIterator<AhpEvent>;pump:Promise<void>;runtimeConfigId:string;registration:RuntimeRegistration;bindingGeneration:number;nativeTurnToCanonical:Map<string,string>;pendingCanonical:string[];streamSeqs:Map<string,number>;mcp?:RuntimeMcpBinding;nativeQueueBusy?:boolean}
 interface Subscription {id:string;sessionId:string;connection:HostConnection;lastSeq:number;pending:number;bytes:number;tail:Promise<void>;active:boolean}
 type Values=Record<string,unknown>;
 const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"] as const;
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard",...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const subagentWrites=new Set<HxMethod>(["hx.subagents.cancel","hx.subagents.message"]);
+const nativeMcpWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace"]);
+const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...subagentWrites,...nativeMcpWrites,...nativeTerminalWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
@@ -185,7 +220,10 @@ export class HarnessHost {
       const preset=this.runtimes.find(runtime=>runtime.id===value.runtimeConfigId&&runtime.adapterId==="codex"&&runtime.available!==false)?.capabilities?.config?.options.find(option=>option.id==="permissionMode");
       if(preset)value.capabilities={...value.capabilities,config:{options:[structuredClone(preset),...options]}};
     }
-    const subagents=publicSubagents(this.store.session(id),runtimeConfigId=>!!this.runtimes.find(runtime=>runtime.id===runtimeConfigId&&runtime.available!==false)?.readSubagentHistory);
+    const subagents=publicSubagents(this.store.session(id),runtimeConfigId=>{
+      const runtime=this.runtimes.find(value=>value.id===runtimeConfigId&&value.available!==false);
+      return !!(runtime?.readSubagentHistory||runtime?.liveSubagents);
+    });
     return {...value,executionMode:value.executionMode??"normal",subagents,bindingGeneration:value.bindingGeneration??1,hostCapabilities:{queue:true,worktree:!!this.options.workspaces,harnessSwitch:true,managed:true,subagents:true}};
   }
   catalogSnapshot():HxResultMap["hx.harness.list"]["harnesses"] {
@@ -235,8 +273,12 @@ export class HarnessHost {
     let inherited:HostEvent[]=[];
     if(session.parent){const parent=this.store.session(session.parent.sessionId);if(parent.projectId!==session.projectId)throw new HostError("PROJECT_FORBIDDEN");const records=this.transcript(parent.id,seen),boundary=session.parent.boundary;
       const indexes=records.map((event,index)=>({event,index})).filter(({event})=>(event.turnId??("turnId"in event.event.payload?event.event.payload.turnId:undefined))===boundary.turnId);
-      if(!indexes.length)throw new HostError("TURN_NOT_FOUND");const first=indexes[0]!.index;const terminal=indexes.find(({event})=>event.event.type==="turn/completed")?.index??indexes.at(-1)!.index;
-      inherited=records.slice(0,boundary.relation==="before"?first:terminal+1);
+      if(indexes.length){
+        const first=indexes[0]!.index;const terminal=indexes.find(({event})=>event.event.type==="turn/completed")?.index??indexes.at(-1)!.index;
+        inherited=records.slice(0,boundary.relation==="before"?first:terminal+1);
+      }else if(!session.capabilities?.session?.history||!this.store.hasNativeHistoryTurn(parent.id,boundary.turnId,session.parent.bindingGeneration??1)){
+        throw new HostError("TURN_NOT_FOUND");
+      }
     }
     const current:HostEvent[]=[];let cursor=0;const through=this.store.session(id).latestSeq;while(cursor<through){const page=this.store.events(id,cursor,through,1000);current.push(...page.events);if(page.nextAfterSeq<=cursor)throw new HostError("CURSOR_INVALID");cursor=page.nextAfterSeq;}
     return [...inherited,...current];
@@ -285,6 +327,10 @@ export class HarnessHost {
   private async policyAccess(principal:Principal,projectId?:string):Promise<void> {
     if(projectId)await this.access(this.trustedConnection(principal),projectId,"maintainer");
     else if(principal.mode!=="off"&&!principal.isAdmin&&!principal.service)throw new HostError("PROJECT_FORBIDDEN");
+  }
+  private async runtimeAdministration(principal:Principal):Promise<void> {
+    if(principal.sessionCredential)throw new HostError("PROJECT_FORBIDDEN");
+    await this.policyAccess(principal);
   }
   async fullAccessSessions(principal:Principal,projectId?:string):Promise<FullAccessSession[]> {
     await this.policyAccess(principal,projectId);const policy=this.options.permissionPolicy;if(!policy)throw new HostError("PERMISSION_POLICY_UNAVAILABLE");
@@ -337,6 +383,7 @@ export class HarnessHost {
     const privacy=this.redactor(id);
     if(method==="hx.session.config.set")return privacy.state(result as unknown as Parameters<SecretRedactor["state"]>[0]) as unknown as JsonValue;
     if(method.startsWith("hx.goal."))return privacy.goal(result as unknown as Parameters<SecretRedactor["goal"]>[0]) as unknown as JsonValue;
+    if(method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeMcpWrites.has(method)||nativeTerminalWrites.has(method))return privacy.json(result);
     if(result&&typeof result==="object"&&!Array.isArray(result)&&result.config&&typeof result.config==="object")return {...result,config:privacy.json(result.config)};
     return result;
   }
@@ -423,7 +470,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -481,10 +528,56 @@ export class HarnessHost {
     const record=await this.authorizedSession(connection,p,minimum);
     switch(method) {
       case "hx.session.get":return this.publicSession(record.id);
+      case "hx.session.nativeUsage":{
+        const live=this.requireLive(record.id),readUsage=live.registration.readNativeUsage;
+        if(!readUsage)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const usage=await readUsage(live.client,record.id);
+        await this.authorizedSession(connection,p,"viewer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,usage});
+      }
       case "hx.subagents.list":{
         await this.discoverSubagents(record);
-        await this.authorizedSession(connection,p,'viewer');
-        return {subagents:this.publicSession(record.id).subagents};
+        const live=this.live.get(record.id),port=this.liveSubagentPort(live);
+        const active=live&&port?await port.list(live.client,record.id).catch(cause=>{
+          if(hostError(cause).code==="CAPABILITY_UNSUPPORTED")return undefined;
+          throw cause;
+        }):undefined;
+        const current=await this.authorizedSession(connection,p,'viewer');
+        const maintains=active!==undefined&&!current.archived&&!current.managed&&current.status!=="recoveryRequired"&&await this.access(connection,current.projectId,"maintainer").then(()=>true,cause=>{
+          if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+          throw cause;
+        });
+        const cancellable:string[]=[],messageable:string[]=[];
+        if(live&&active&&this.live.get(record.id)===live){
+          for(const child of active){
+            const summary=this.observeNativeSubagent(record.id,child,live.bindingGeneration,undefined,true);
+            if(!maintains||!summary||child.status!=="running"||summary.status!=="running")continue;
+            cancellable.push(summary.sessionId);
+            if(child.canMessage)messageable.push(summary.sessionId);
+          }
+        }
+        return {subagents:this.publicSession(record.id).subagents,...(maintains&&this.live.get(record.id)===live&&live?{controls:{bindingGeneration:live.bindingGeneration,cancellable,messageable}}:{})};
+      }
+      case "hx.subagents.get":{
+        const childId=str(p,"childSessionId");
+        const summary=this.publicSession(record.id).subagents?.find(child=>child.sessionId===childId);
+        if(!summary)throw new HostError("SUBAGENT_UNAVAILABLE");
+        const child=record.nativeSubagents?.find(entry=>entry.summary.sessionId===childId),live=this.live.get(record.id);
+        const port=this.liveSubagentPort(live);
+        if(!child||!live||!port||child.bindingGeneration!==live.bindingGeneration||child.runtimeConfigId!==live.runtimeConfigId)return {subagent:summary};
+        const data=await port.get(live.client,record.id,child.nativeRef.value).catch(cause=>{
+          if(hostError(cause).code==="SUBAGENT_UNAVAILABLE"&&summary.status!=="running")return undefined;
+          throw cause;
+        });
+        await this.authorizedSession(connection,p,"viewer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        if(!data)return {subagent:summary};
+        if(data.childSessionId!==child.nativeRef.value)throw new HostError("SUBAGENT_RELATION_MISMATCH");
+        const subagent=this.observeNativeSubagent(record.id,data,live.bindingGeneration);
+        if(!subagent)throw new HostError("SUBAGENT_UNAVAILABLE");
+        const {childSessionId:_id,name:_name,status:_status,canMessage:_canMessage,...metrics}=data;
+        return this.redactor(record.id).json({subagent,...metrics});
       }
       case "hx.subagents.history":{
         const inline=record.inlineSubagents?.find(child=>child.summary.sessionId===p.childSessionId&&child.summary.parentSessionId===record.id);
@@ -501,8 +594,16 @@ export class HarnessHost {
         const child=record.nativeSubagents?.find(child=>child.summary.sessionId===p.childSessionId&&child.summary.parentSessionId===record.id);
         if(!child)throw new HostError('SUBAGENT_UNAVAILABLE');
         const runtime=this.runtimes.find(runtime=>runtime.id===child.runtimeConfigId&&runtime.available!==false);
-        if(!runtime?.readSubagentHistory)throw new HostError('CAPABILITY_UNSUPPORTED');
-        const history=await runtime.readSubagentHistory({parentNativeRef:child.parentNativeRef,nativeRef:child.nativeRef,cwd:record.cwd,...(typeof p.cursor==='string'?{cursor:p.cursor}:{}),...(typeof p.limit==='number'?{limit:p.limit}:{})}).catch(cause=>{throw historyReadError(cause);});
+        const live=this.live.get(record.id),port=this.liveSubagentPort(live);
+        const page={...(typeof p.cursor==='string'?{cursor:p.cursor}:{}),...(typeof p.limit==='number'?{limit:p.limit}:{})};
+        const history=await (async()=>{
+          if(live&&port&&live.bindingGeneration===child.bindingGeneration&&live.runtimeConfigId===child.runtimeConfigId){
+            try{return await port.history(live.client,record.id,child.nativeRef.value,page);}
+            catch(cause){if(hostError(cause).code!=="SUBAGENT_UNAVAILABLE")throw cause;}
+          }
+          if(!runtime?.readSubagentHistory)throw new HostError("CAPABILITY_UNSUPPORTED");
+          return runtime.readSubagentHistory({parentNativeRef:child.parentNativeRef,nativeRef:child.nativeRef,cwd:record.cwd,...page});
+        })().catch(cause=>{throw historyReadError(cause);});
         // Access may have been revoked while the native reader was in flight.
         await this.authorizedSession(connection,p,'viewer');
         assertResult('history/read',history);
@@ -511,6 +612,73 @@ export class HarnessHost {
         return {subagent:{...child.summary,canOpen:true},history:prepared};
       }
       case "hx.queue.get":return this.queueSnapshot(record.id);
+      case "hx.nativeTerminals.list":{
+        const {live,port}=this.nativeTerminals(record.id);
+        const base={bindingGeneration:live.bindingGeneration};
+        const permitted=await this.runtimeAdministration(this.principal(connection)).then(()=>this.authorizedSession(connection,p,"maintainer")).then(()=>true,cause=>{
+          if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+          throw cause;
+        });
+        if(!permitted)return {...base,terminals:[],canControl:false};
+        const terminals=await port.list(live.client,record.id);
+        await this.runtimeAdministration(this.principal(connection));
+        const current=await this.authorizedSession(connection,p,"maintainer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const foreground=port.foreground(live.client,record.id);
+        return this.redactor(record.id).json({...base,terminals,...(foreground.length?{foreground}:{}),canControl:!current.managed&&!current.archived&&current.status!=="recoveryRequired"});
+      }
+      case "hx.nativeTerminals.output":case "hx.nativeTerminals.wait":{
+        await this.runtimeAdministration(this.principal(connection));
+        await this.authorizedSession(connection,p,"maintainer");
+        const {live,port}=this.nativeTerminals(record.id);
+        const terminalId=str(p,"terminalId");
+        const result=method==="hx.nativeTerminals.output"?await port.output(live.client,record.id,terminalId)
+          :await port.wait(live.client,record.id,terminalId,p.timeoutMs as number|undefined);
+        await this.runtimeAdministration(this.principal(connection));
+        await this.authorizedSession(connection,p,"maintainer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json(result);
+      }
+      case "hx.nativeMcp.list":{
+        const {live,port}=this.nativeMcp(record.id);
+        const principal=this.principal(connection);
+        if(p.refresh===true) {
+          await this.runtimeAdministration(principal);
+          await this.authorizedSession(connection,p,"maintainer");
+        }
+        const catalog=await port.list(live.client,record.id,p.refresh===true);
+        const current=await this.authorizedSession(connection,p,"viewer");
+        const canManage=!current.managed&&!current.archived&&current.status!=="recoveryRequired"
+          && await this.runtimeAdministration(this.principal(connection)).then(()=>this.authorizedSession(connection,p,"maintainer")).then(()=>true,cause=>{
+            if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+            throw cause;
+          });
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({catalog,bindingGeneration:live.bindingGeneration,canManage,hostManaged:this.sessionMcpServers(current,live.mcp).map(server=>server.name)});
+      }
+      case "hx.nativeMcp.authStatus":case "hx.nativeMcp.readResource":{
+        await this.runtimeAdministration(this.principal(connection));
+        await this.authorizedSession(connection,p,"maintainer");
+        const {live,port}=this.nativeMcp(record.id);
+        const result=method==="hx.nativeMcp.authStatus"?await port.authStatus(live.client,record.id)
+          :await port.readResource(live.client,record.id,str(p,"server"),str(p,"uri"));
+        await this.runtimeAdministration(this.principal(connection));
+        await this.authorizedSession(connection,p,"maintainer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json(result);
+      }
+      case "hx.nativeTasks.list":{
+        const {live,port}=this.nativeTasks(record.id);
+        const tasks=await port.list(live.client,record.id);
+        await this.authorizedSession(connection,p,"viewer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,tasks});
+      }
+      case "hx.nativeQueue.get":{
+        const {live,port}=this.nativeQueue(record.id);
+        const snapshot=port.get(live.client,record.id);
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,...(snapshot?{snapshot}:{})});
+      }
       case "hx.transcript.read":{const own=this.store.session(record.id).latestSeq,all=this.transcript(record.id);return {inherited:all.filter(event=>event.sessionId!==record.id||event.hostSeq>own)};}
       case "hx.workspace.get":return record.workspace??{kind:"project"};
       case "hx.events.read":return this.store.events(record.id,p.afterSeq as number|undefined,p.throughSeq as number|undefined,p.limit as number|undefined);
@@ -551,6 +719,7 @@ export class HarnessHost {
     if(record?.managed&&!p._trusted&&!["hx.interaction.respond","hx.interaction.cancel"].includes(method))throw new HostError("MANAGED_SESSION_IMMUTABLE");
     const projectId=record?.projectId??str(p,"projectId");
     const principal=await this.access(connection,projectId,create?"maintainer":["hx.session.archive","hx.session.restore"].includes(method)?"member":"maintainer");
+    if(nativeMcpWrites.has(method)||nativeTerminalWrites.has(method))await this.runtimeAdministration(principal);
     const target=record?.id??projectId,key=str(p,"idempotencyKey"),digest=this.store.digest(p);
     const reservation=await this.serial(target,async()=>{
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");
@@ -559,6 +728,7 @@ export class HarnessHost {
       const current=record?this.store.session(record.id):undefined;
       if(current&&revisionRequired.has(method)&&p.expectedRevision!==current.revision)throw new HostError("REVISION_CONFLICT");
       if(current&&method.startsWith("hx.queue.")&&p.expectedQueueRevision!==this.store.queue(current.id).revision)throw new HostError("QUEUE_REVISION_CONFLICT");
+      if(current&&(method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeMcpWrites.has(method)||nativeTerminalWrites.has(method))&&p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
       if(current&&method.startsWith("hx.queue.")&&this.bindingBusy.has(current.id))throw new HostError("SESSION_BUSY");
       if(current&&["hx.workspace.integrate","hx.workspace.discard"].includes(method)){
         if(current.sharedWorktreeOwnerId)throw new HostError("WORKTREE_OWNER_REQUIRED");
@@ -570,8 +740,8 @@ export class HarnessHost {
       if(current&&["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.assertProductIdle(current);
       if(current?.permissionDowngrade&&!p._trusted&&!["hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel","hx.session.close","hx.queue.clear","hx.queue.remove","hx.queue.pause"].includes(method)&&!(current.permissionDowngrade.state==="failed"&&method==="hx.session.harness.set"))throw new HostError("PERMISSION_DOWNGRADE_PENDING");
       if(current?.archived&&method!=="hx.session.restore")throw new HostError("SESSION_ARCHIVED");
-      const queueControl=!!current&&["hx.queue.run","hx.queue.steer"].includes(method);
-      if(queueControl&&this.controlBusy.has(target))throw new HostError("SESSION_BUSY");
+      const controlWrite=!!current&&(["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeMcpWrites.has(method)||nativeTerminalWrites.has(method));
+      if(controlWrite&&(this.controlBusy.has(target)||this.bindingBusy.has(target)))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
       const exclusive=!!current&&(metadataWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
       // Codex updates its existing Goal independently of the active turn.
@@ -589,14 +759,14 @@ export class HarnessHost {
       if(current?.status==="recoveryRequired"&&method!=="hx.turn.interrupt")throw new HostError("RECOVERY_REQUIRED");
       const sessionId=method==="hx.session.fork"||method==="hx.queue.sideChat"?randomUUID():current?.id??randomUUID();const turnId=["hx.turn.start","hx.review.start","hx.queue.enqueue","hx.queue.retry"].includes(method)?optionalStr(p,"_turnId")??randomUUID():method==="hx.turn.steer"?str(p,"expectedTurnId"):optionalStr(p,"turnId");
       const initial=this.store.beginOperation(randomUUID(),principal.userId,method,target,key,digest,method==="hx.queue.sideChat"?target:sessionId,turnId);
-      if(exclusive||queueControl)this.controlBusy.add(target);
+      if(exclusive||controlWrite)this.controlBusy.add(target);
       if(["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.bindingBusy.add(target);
       if(current&&["hx.turn.start","hx.review.start"].includes(method)){this.store.clearEvidence(current.id,current.bindingGeneration??1,"session");current.activeTurnId=turnId;current.status="running";this.store.saveSession(current);}
       if(current&&["hx.interaction.respond","hx.interaction.cancel"].includes(method)){const item=this.store.interaction(current.id,str(p,"interactionId"));this.store.saveInteraction(current.id,{...item,state:"responding"});}
-      return {initial,current,sessionId,turnId,exclusive,queueControl};
+      return {initial,current,sessionId,turnId,exclusive,controlWrite};
     });
     if("existing"in reservation)return reservation.existing!;
-    const {initial,current,sessionId,turnId,exclusive,queueControl}=reservation;
+    const {initial,current,sessionId,turnId,exclusive,controlWrite}=reservation;
     if(method==="hx.queue.sideChat")return this.moveQueueToSideChat(connection,current!,p,sessionId,principal,initial);
     // Native calls may require an interaction before returning their start acknowledgement.
     // Never hold the command reservation lock while waiting for a backend response.
@@ -624,14 +794,14 @@ export class HarnessHost {
         if(error.details)error.details=this.redactor(sessionId).json(error.details) as JsonObject;
         if(this.hasSession(sessionId)){
           const s=this.store.session(sessionId);
-          if(error.outcomeUnknown)s.status="recoveryRequired";
+          if(error.outcomeUnknown&&method!=="hx.nativeQueue.command"&&method!=="hx.nativeTasks.stop"&&!subagentWrites.has(method)&&!nativeMcpWrites.has(method)&&!nativeTerminalWrites.has(method))s.status="recoveryRequired";
           else if(turnId&&s.activeTurnId===turnId&&["hx.turn.start","hx.review.start"].includes(method)){delete s.activeTurnId;s.status="ready";}
           this.store.saveSession(s);
           if(!error.outcomeUnknown&&["hx.interaction.respond","hx.interaction.cancel"].includes(method)){const item=this.store.interaction(sessionId,str(p,"interactionId"));if(item.state==="responding")this.store.saveInteraction(sessionId,{...item,state:"pending"});}
         }
         const failed=this.store.finishOperation({...initial,state:error.outcomeUnknown?"unknown":"failed",outcomeUnknown:error.outcomeUnknown,error});
         this.publishTurnOperation(method,failed);return failed;
-      }finally{if(exclusive||queueControl)this.controlBusy.delete(target);this.bindingBusy.delete(target);this.scheduleQueue(sessionId);}
+      }finally{if(exclusive||controlWrite)this.controlBusy.delete(target);this.bindingBusy.delete(target);this.scheduleQueue(sessionId);}
   }
   private async moveQueueToSideChat(connection: HostConnection, source: SessionRecord, p: Values, id: string, principal: Principal, initial: OperationResult): Promise<OperationResult> {
     let live: LiveSession | undefined;
@@ -687,7 +857,7 @@ export class HarnessHost {
       } else this.store.saveSession(child);
       await this.validateConfig(principal, child, item.configSnapshot, item.overrides);
       live = await this.prepareLive(child, this.runtime(source), "fork", {
-        sourceSessionId: source.id, nativeRef: source.binding.nativeRef,
+        sourceSessionId: source.id, sourceCwd: source.cwd, nativeRef: source.binding.nativeRef,
         boundary: { ...nativeBoundary, turnId: nativeBoundary.nativeTurnId },
       });
       if (live.session.snapshot.activeTurnIds.length) throw new HostError("SIDE_CHAT_CONTEXT_UNAVAILABLE");
@@ -746,6 +916,34 @@ export class HarnessHost {
   private hasSession(id:string):boolean {try{this.store.session(id);return true;}catch{return false;}}
   private unknownResult(initial:OperationResult):OperationResult{return {...initial,state:"unknown",outcomeUnknown:true,error:{code:"RESULT_UNKNOWN",message:"RESULT_UNKNOWN",retryable:false,outcomeUnknown:true}};}
   private requireLive(id:string):LiveSession {const live=this.live.get(id);if(!live)throw new HostError("SESSION_CLOSED");return live;}
+  private nativeQueue(id:string) {
+    const live=this.requireLive(id),port=live.registration.nativeQueue;
+    if(!port||!live.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/grok-queue"&&extension.version==="1"))throw new HostError("CAPABILITY_UNSUPPORTED");
+    return {live,port};
+  }
+  private nativeTasks(id:string) {
+    const live=this.requireLive(id),port=live.registration.nativeTasks;
+    if(!port||!live.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/grok-tasks"&&extension.version==="1"))throw new HostError("CAPABILITY_UNSUPPORTED");
+    return {live,port};
+  }
+  private liveSubagentPort(live:LiveSession|undefined):LiveSubagentPort|undefined {
+    return live?.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/grok-subagents"&&extension.version==="1")
+      ?live.registration.liveSubagents:undefined;
+  }
+  private nativeMcp(id:string) {
+    const live=this.requireLive(id),port=live.registration.nativeMcp;
+    if(!port||!live.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/grok-mcp"&&extension.version==="1"))throw new HostError("CAPABILITY_UNSUPPORTED");
+    return {live,port};
+  }
+  private nativeTerminals(id:string) {
+    const live=this.requireLive(id),port=live.registration.nativeTerminals;
+    if(!port||!live.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/grok-terminals"&&extension.version==="1"))throw new HostError("CAPABILITY_UNSUPPORTED");
+    return {live,port};
+  }
+  private sessionMcpServers(record:SessionRecord,mcp:RuntimeMcpBinding|undefined):McpServer[] {
+    const bound=mcp?.servers??[];
+    return [...bound,...(record.mcpServers??[]).filter(server=>!bound.some(value=>value.name===server.name))];
+  }
   private async perform(method:HxMethod,p:Values,current:SessionRecord|undefined,id:string,projectId:string,principal:Principal,turnId?:string,operationId?:string):Promise<JsonValue> {
     const ownerId=principal.userId;
     const requestId=method.startsWith("hx.goal.")&&operationId?operationId:randomUUID(),common={requestId,sessionId:id};
@@ -776,6 +974,56 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case "hx.nativeTerminals.start":case "hx.nativeTerminals.command":case "hx.nativeTerminals.backgroundShell":{
+        const {live,port}=this.nativeTerminals(id);
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        if(method==="hx.nativeTerminals.backgroundShell")return port.backgroundShell(live.client,id,str(p,"toolCallId"));
+        return method==="hx.nativeTerminals.start"
+          ?port.start(live.client,id,p.start as HxNativeTerminalStartParams["start"])
+          :port.command(live.client,id,str(p,"terminalId"),p.action as HxNativeTerminalCommandParams["action"]);
+      }
+      case "hx.nativeMcp.command":case "hx.nativeMcp.replace":{
+        const {live,port}=this.nativeMcp(id);
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const servers=this.sessionMcpServers(current,live.mcp);
+        if(method==="hx.nativeMcp.replace")return port.replace(live.client,id,servers);
+        const command=p.command as HxNativeMcpCommand;
+        const serverName=command.action==="upsert"?command.server.name:command.server;
+        if(servers.some(server=>server.name===serverName))throw new HostError("HOST_MANAGED_MCP_SERVER");
+        if(command.action==="upsert"){
+          if(command.server.type!=="http")throw new HostError("INVALID_PARAMS");
+          let url:URL;
+          try{url=new URL(command.server.url);}catch{throw new HostError("INVALID_PARAMS");}
+          if(!["https:","http:"].includes(url.protocol)||url.username||url.password||url.hash)throw new HostError("INVALID_PARAMS");
+        }
+        // Grok's provider preferences are shared across its agent processes.
+        return this.serial("native-mcp-provider-config",async()=>{
+          if(this.live.get(id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+          return port.command(live.client,id,command);
+        });
+      }
+      case "hx.subagents.cancel":case "hx.subagents.message":{
+        const live=this.requireLive(id),port=this.liveSubagentPort(live);
+        if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const child=current.nativeSubagents?.find(value=>value.summary.sessionId===p.childSessionId&&value.bindingGeneration===live.bindingGeneration&&value.runtimeConfigId===live.runtimeConfigId&&value.parentNativeRef.value===current.binding.nativeRef?.value);
+        if(!child)throw new HostError("SUBAGENT_UNAVAILABLE");
+        if(method==="hx.subagents.cancel")return port.cancel(live.client,id,child.nativeRef.value);
+        return port.message(live.client,id,child.nativeRef.value,str(p,"text"),p.delivery==="queue");
+      }
+      case "hx.nativeTasks.stop":{
+        const {live,port}=this.nativeTasks(id);
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return await port.stop(live.client,id,str(p,"taskId"));
+      }
+      case "hx.nativeQueue.command":{
+        const command=p.command as HxNativeQueueCommand;
+        if("newText" in command&&command.newText!==undefined&&this.redactor(id).text(command.newText)!==command.newText)throw new HostError("PRIVATE_QUEUE_INPUT");
+        if(command.action==="interject")await this.validateConfig(principal,current,current.config);
+        const {live,port}=this.nativeQueue(id);
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return await port.command(live.client,id,command);
+      }
       case "hx.session.harness.set":return await this.switchHarness(current,p,principal) as unknown as JsonValue;
       case "hx.workspace.integrate":case "hx.workspace.discard":return await this.mutateWorkspace(current,method,p,principal) as unknown as JsonValue;
       case "hx.session.open":await this.validateConfig(principal,current,current.config);await this.open(current,"resume");return this.publicSession(id) as unknown as JsonValue;
@@ -801,7 +1049,7 @@ export class HarnessHost {
         return this.publicSession(id) as unknown as JsonValue;
       }
       case "hx.session.fork": {
-        const nextId=id,binding={...current.binding,sessionId:nextId};
+        const nextId=id,binding={sessionId:nextId,adapterId:current.adapterId,runtimeConfigId:current.runtimeConfigId};
         const next={...current,id:nextId,binding,ownerId,latestSeq:0,revision:1,parent:{sessionId:current.id,boundary:p.boundary as Boundary,bindingGeneration:current.bindingGeneration??1},createdAt:Date.now(),updatedAt:Date.now(),status:"opening" as const};delete next.activeTurnId;delete next.goal;delete next.nativeTitle;delete next.nativeSubagents;delete next.inlineSubagents;next.title=next.fallbackTitle;
         // The adapter-side boundary carries the native turn id; next.parent keeps the canonical one for the product.
         const resolvedBoundary=this.store.boundary(current.id,p.boundary as Boundary);
@@ -809,7 +1057,7 @@ export class HarnessHost {
         let allocation:WorkspaceAllocation|undefined;
         if(this.options.workspaces){allocation=await this.options.workspaces.allocate({principal,projectId,sessionId:nextId,request:p.workspace as WorkspaceRequest|undefined});next.cwd=realpathSync(allocation.binding.cwd);next.workspaceBinding=allocation.binding;next.workspace=this.workspacePublic(allocation.binding);delete next.sharedWorktreeOwnerId;}
         else if(p.workspace&&(p.workspace as Values).kind!=="project")throw new HostError("WORKSPACE_UNAVAILABLE");
-        this.store.saveSession(next);this.store.inheritPrivate(current.id,nextId);try{await this.open(next,"fork",{sourceSessionId:current.id,nativeRef:current.binding.nativeRef,boundary});}catch(cause){if(allocation?.created)await allocation.rollback().catch(()=>{});throw cause;}return this.publicSession(nextId) as unknown as JsonValue;
+        this.store.saveSession(next);this.store.inheritPrivate(current.id,nextId);try{await this.open(next,"fork",{sourceSessionId:current.id,sourceCwd:current.cwd,nativeRef:current.binding.nativeRef,boundary});}catch(cause){if(allocation?.created&&!hostError(cause).outcomeUnknown)await allocation.rollback().catch(()=>{});throw cause;}return this.publicSession(nextId) as unknown as JsonValue;
       }
     }
     const live=this.requireLive(id);
@@ -840,14 +1088,15 @@ export class HarnessHost {
         const result=await live.session.request("session/revert",{...common,boundary:{...resolved,turnId:resolved.nativeTurnId??resolved.turnId},scope:p.scope as RevertScope});
         if(this.storageClosed)throw new HostError("RESULT_UNKNOWN","RESULT_UNKNOWN",false,true);
         if(result.nativeRef){const next=this.store.session(id);next.binding={...next.binding,nativeRef:result.nativeRef};this.store.saveSession(next);}
-        return {appliedScope:result.appliedScope,boundary:p.boundary as Boundary} as unknown as JsonValue;
+        const removedTurnIds=result.removedNativeTurnIds?.map(nativeId=>live.nativeTurnToCanonical.get(nativeId)??nativeId);
+        return {appliedScope:result.appliedScope,boundary:{turnId:resolved.turnId,relation:resolved.relation},...(removedTurnIds?{removedTurnIds:[...new Set(removedTurnIds)]}:{})} as unknown as JsonValue;
       }
       case "hx.turn.start":{
         // Hermes has no session-instruction channel. Explicit submissions carry current
         // context; Host operation idempotency covers uncertain/retried submissions.
         if(current.adapterId==="hermes"&&current.instructions)input=[{type:"text",text:`<cowork_context>\n${current.instructions}\n</cowork_context>`},...input];
         await this.turnHook("before",id,turnId!);live.pendingCanonical.push(turnId!);try{await live.session.submit({input,...(p.overrides?{overrides:p.overrides as JsonObject}:{}),...(p.outputSchema!==undefined?{outputSchema:p.outputSchema as JsonObject|boolean}:{})});console.error('[turn-debug] submitted',id,turnId);await this.waitForTurnRow(id,turnId!);console.error('[turn-debug] row registered',id,turnId);return {turnId:turnId!} as unknown as JsonValue;}catch(cause){console.error('[turn-debug] submit failed',id,turnId,cause instanceof Error?cause.message:String(cause));const index=live.pendingCanonical.indexOf(turnId!);if(index>=0)live.pendingCanonical.splice(index,1);throw cause;}}
-      case "hx.turn.steer":{const native=this.store.nativeTurn(id,str(p,"expectedTurnId"));return await live.session.request("turn/steer",{...common,expectedTurnId:native??str(p,"expectedTurnId"),input,submissionId:operationId??requestId}) as unknown as JsonValue;}
+      case "hx.turn.steer":return this.steerInput(live,id,str(p,"expectedTurnId"),input,requestId,operationId??requestId,p.delivery);
       case "hx.turn.interrupt":{
         // 适配器在 input.interrupt.targets 下声明中断目标：含 turn 走 turn/interrupt（SDK guard 校验
         // atomicMatch 语义）；仅含 session 的 Harness（Claude/ACP）拒绝 turn/interrupt，翻译为
@@ -958,10 +1207,9 @@ export class HarnessHost {
     if(action==="run"&&this.store.session(id).activeTurnId){const active=this.store.session(id).activeTurnId!;const native=this.store.nativeTurn(id,active);await this.requireLive(id).session.request("turn/interrupt",{requestId:operationId,sessionId:id,turnId:native??active});}
     if(steering){
       try{
-        const native=this.store.nativeTurn(id,str(p,"expectedTurnId"));const result=await this.requireLive(id).session.request("turn/steer",{requestId:operationId,sessionId:id,expectedTurnId:native??str(p,"expectedTurnId"),input:steering.executionInput,submissionId:operationId});
+        await this.steerInput(this.requireLive(id),id,str(p,"expectedTurnId"),steering.executionInput,operationId,operationId,p.delivery);
         const event=this.store.append(id,{type:"host/turnInput",payload:{turnId:str(p,"expectedTurnId"),input:steering.input as unknown as JsonValue,...(steering.references?{references:steering.references as unknown as JsonValue}:{}),kind:"steer",state:"completed",operationId}},undefined,{turnId:str(p,"expectedTurnId")});
         if(event)this.publish(event);this.store.mutateQueue(id,undefined,state=>{const item=state.items.find(value=>value.id===steering!.id);if(item)item.state="completed";});
-        void result;
       }catch(cause){const error=hostError(cause);this.store.mutateQueue(id,undefined,state=>{const item=state.items.find(value=>value.id===steering!.id);if(item){item.state=error.outcomeUnknown?"unknown":"queued";item.error=error;}if(error.outcomeUnknown)state.paused=true;});this.publishQueue(id);throw cause;}
       this.publishQueue(id);return this.queueSnapshot(id);
     }
@@ -971,8 +1219,18 @@ export class HarnessHost {
     if(this.shuttingDown||this.storageClosed)return;if(this.queuePumps.has(id)){this.queueAgain.add(id);return;}
     const pending=Promise.resolve().then(()=>this.drainQueue(id)).catch(cause=>{try{this.options.onError?.(hostError(cause).code);}catch{}}).finally(()=>{if(this.queuePumps.get(id)===pending)this.queuePumps.delete(id);if(this.queueAgain.delete(id))this.scheduleQueue(id);});this.queuePumps.set(id,pending);
   }
+  private async steerInput(live:LiveSession,sessionId:string,expectedTurnId:string,input:InputBlock[],requestId:string,submissionId:string,delivery:unknown):Promise<JsonValue> {
+    if(delivery==="session") {
+      if(!live.registration.interject||!live.session.capabilities.extensions?.some(extension=>extension.name==="x-anureo/session-interject"&&extension.version==="1"))throw new HostError("CAPABILITY_UNSUPPORTED");
+      if(this.store.session(sessionId).activeTurnId!==expectedTurnId)throw new HostError("TURN_MISMATCH");
+      return live.registration.interject({client:live.client,sessionId,input,interjectionId:submissionId});
+    }
+    const native=this.store.nativeTurn(sessionId,expectedTurnId);
+    return await live.session.request("turn/steer",{requestId,sessionId,expectedTurnId:native??expectedTurnId,input,submissionId}) as unknown as JsonValue;
+  }
   private queueCanDispatch(record:SessionRecord,queue:HxQueueState):boolean {
     return !record.archived&&!record.managed&&record.status!=="recoveryRequired"&&record.status!=="running"&&!record.activeTurnId&&record.goal?.status!=="active"&&
+      !this.live.get(record.id)?.nativeQueueBusy&&
       !queue.items.some(item=>["dispatching","running","unknown"].includes(item.state))&&!this.store.interactions(record.id).some(item=>item.state!=="resolved");
   }
   private async drainQueue(id:string):Promise<void> {
@@ -1133,8 +1391,7 @@ export class HarnessHost {
       const mcpEnabled=!(descriptor.adapterId==="hermes"&&mode==="resume");
       if(mcpEnabled&&this.options.bindRuntimeMcp)mcp=await this.options.bindRuntimeMcp({sessionId:record.id,projectId:record.projectId,ownerId:record.ownerId,adapterId:descriptor.adapterId,providerId:descriptor.providerId,mode});
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");
-      const boundServers=mcp?.servers;
-      const mcpServers=boundServers?[...boundServers,...(record.mcpServers??[]).filter(server=>!boundServers.some(bound=>bound.name===server.name))]:record.mcpServers;
+      const mcpServers=mcp?.servers||record.mcpServers?this.sessionMcpServers(record,mcp):undefined;
       // @anureo/sdk 0.3.2 将 SessionOpenParams 收紧为按 mode 判别的联合（fork 必带 fork 明细）；host 侧 wire 形状不变，此处断言过渡。
       const observe = mode === 'resume' && descriptor.reattachRunning && record.executionMode !== 'swarm';
       const session=await client.openSession({requestId:randomUUID(),mode,binding:record.binding,cwd:record.cwd,config:record.config,...(mcpServers&&mcpEnabled?{mcpServers}:{}),...(record.model?{model:record.model}:{}),...(record.permissionMode?{permissionMode:record.permissionMode}:{}),...(record.instructions&&descriptor.adapterId!=="hermes"?{instructions:record.instructions}:{}),...(fork?{fork}:{})} as Parameters<typeof client.openSession>[0], observe ? {
@@ -1142,7 +1399,7 @@ export class HarnessHost {
       } : undefined);
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");if(record.executionMode!=='swarm')descriptor.capabilities={...session.capabilities};
       const nativeTurnToCanonical = mode === "resume"
-        ? this.store.executionTurnMap(record.id, record.bindingGeneration ?? 1)
+        ? this.store.executionTurnMap(record.id, record.bindingGeneration ?? 1, Boolean(record.parent))
         : new Map<string, string>();
       if(fork&&fork.sourceSessionId){const origin=this.live.get(fork.sourceSessionId);if(origin)for(const [nativeId,canonicalId] of origin.nativeTurnToCanonical)nativeTurnToCanonical.set(nativeId,canonicalId);}
       return{client,session,reader:openingReader??session.events()[Symbol.asyncIterator](),pump:Promise.resolve(),runtimeConfigId:descriptor.id,registration:descriptor,bindingGeneration:record.bindingGeneration??1,nativeTurnToCanonical,pendingCanonical:[],streamSeqs:new Map(),mcp};
@@ -1168,12 +1425,22 @@ export class HarnessHost {
     for(let deadline=Date.now()+ms;Date.now()<deadline;){if(this.store.nativeTurn(id,turnId)!==undefined)return;await new Promise(r=>setTimeout(r,10));}
   }
   /** Rewrite native turn identities into the product's canonical contract: envelope scope and turn payloads carry the canonical id while the native id lands in nativeTurnId; source seq renumbers from the store ledger because 0.3 native streams skip the ledger's reserved first slot. */
-  private async *translate(_id:string,reader:AsyncIterator<AhpEvent>,live:LiveSession):AsyncGenerator<AhpEvent> {
+  private async *translate(id:string,reader:AsyncIterator<AhpEvent>,live:LiveSession):AsyncGenerator<AhpEvent> {
     for(;;){let item:IteratorResult<AhpEvent>;try{item=await reader.next();}catch(cause){if(hostError(cause).code==="OBSERVATION_CLOSED")return;throw cause;}if(item.done)return;const source=item.value;
-      if(source.type==="turn/started"){const native=source.payload.turnId;if(native&&!live.nativeTurnToCanonical.has(native)){const bound=live.pendingCanonical.shift()??native;live.nativeTurnToCanonical.set(native,bound);}}
+      if(source.type==="turn/started"){
+        const native=source.payload.turnId;
+        if(native&&!live.nativeTurnToCanonical.has(native)){
+          const bound=source.payload.origin==="native"?native:live.pendingCanonical.shift()??native;
+          const evidence=source.payload.nativeTurnId;
+          const existing=evidence?live.nativeTurnToCanonical.get(evidence):undefined;
+          if(existing&&existing!==bound)throw new HostError("HISTORY_IDENTITY_MISMATCH");
+          live.nativeTurnToCanonical.set(native,bound);
+          if(evidence)live.nativeTurnToCanonical.set(evidence,bound);
+        }
+      }
       let canonical=source.turnId?live.nativeTurnToCanonical.get(source.turnId)??source.turnId:source.turnId;
       if(!canonical&&(source.type==="turn/started"||source.type==="turn/completed")&&typeof source.payload.turnId==="string")canonical=live.nativeTurnToCanonical.get(source.payload.turnId)??source.payload.turnId;
-      const payload=source.type==="turn/started"||source.type==="turn/completed"?{...source.payload,turnId:canonical,nativeTurnId:source.payload.turnId}:source.type==='interaction/requested'&&canonical?{...source.payload,turnId:canonical}:source.payload;
+      const payload=source.type==="turn/started"?{...source.payload,turnId:canonical,nativeTurnId:source.payload.nativeTurnId??source.payload.turnId}:source.type==="turn/completed"?{...source.payload,turnId:canonical,nativeTurnId:canonical?this.store.nativeTurn(id,canonical)??source.payload.turnId:source.payload.turnId}:source.type==='interaction/requested'&&canonical?{...source.payload,turnId:canonical}:source.payload;
       const streamSeq=(live.streamSeqs.get(source.streamId)??0)+1;live.streamSeqs.set(source.streamId,streamSeq);
       yield {...source,seq:streamSeq,turnId:canonical,payload} as AhpEvent;
     }
@@ -1271,10 +1538,19 @@ export class HarnessHost {
     }
     await flight.pending;
   }
-  private observeSubagent(record:SessionRecord,item:Extract<Item,{type:'subagent'}>,parentTurnId?:string,preserveLifecycle=false) {
-    const result=registerSubagent(this.store,record,this.redactor(record.id).item(item) as Extract<Item,{type:'subagent'}>,!!this.runtimes.find(runtime=>runtime.id===record.runtimeConfigId&&runtime.available!==false)?.readSubagentHistory,parentTurnId,preserveLifecycle);
+  private observeSubagent(record:SessionRecord,item:Extract<Item,{type:'subagent'}>,parentTurnId?:string,preserveLifecycle=false,nativeStatus?:HxSubagent['status']) {
+    const runtime=this.runtimes.find(value=>value.id===record.runtimeConfigId&&value.available!==false);
+    const result=registerSubagent(this.store,record,this.redactor(record.id).item(item) as Extract<Item,{type:'subagent'}>,!!(runtime?.readSubagentHistory||runtime?.liveSubagents),parentTurnId,preserveLifecycle,nativeStatus);
     if(result.changed&&result.summary){const event=this.store.append(record.id,{type:'host/subagent',payload:{subagent:{...result.summary}}});if(event)this.publish(event);}
     return result;
+  }
+  private observeNativeSubagent(id:string,child:Pick<NativeSubagentSnapshot,"childSessionId"|"name"|"status">,generation:number,parentTurnId?:string,preserveLifecycle=false) {
+    const record=this.store.session(id);
+    if((record.bindingGeneration??1)!==generation)return;
+    const previous=record.nativeSubagents?.find(entry=>entry.bindingGeneration===generation&&entry.nativeRef.value===child.childSessionId);
+    const keepTerminal=preserveLifecycle&&previous?.summary.status!=="running"&&previous?.summary.status!=="disconnected"&&child.status==="running";
+    const state=child.status==="disconnected"?"running":child.status;
+    return this.observeSubagent(record,{id:`grok-child:${child.childSessionId}`,type:"subagent",subagentId:child.childSessionId,state,...(child.name?{name:child.name}:{})},parentTurnId,keepTerminal,child.status).summary;
   }
   private async prepareItem(id:string,item:Item,parentTurnId?:string,register:boolean|'history'=true):Promise<Item> {
     const record=this.store.session(id);
@@ -1300,6 +1576,16 @@ export class HarnessHost {
         if(item.value.type==="interaction/requested"&&item.value.payload.privatePayload)this.privateInteractions.set(`${id}:${item.value.payload.interactionId}`,item.value.payload.privatePayload);
         if(item.value.type==="interaction/resolved")this.privateInteractions.delete(`${id}:${item.value.payload.interactionId}`);
         let source=item.value;
+        if(source.type==="extension"&&source.payload.name==="x-anureo/grok-subagents"&&source.payload.version==="1"&&source.payload.method==="subagent/changed"&&live.registration.liveSubagents){
+          const data=source.payload.data;
+          let child;
+          if(data&&typeof data==="object"&&!Array.isArray(data)&&typeof data.childSessionId==="string"&&data.childSessionId&&typeof data.name==="string"
+            &&(data.status==="running"||data.status==="completed"||data.status==="failed"||data.status==="interrupted"||data.status==="disconnected")){
+            const parentTurnId=typeof data.parentPromptId==="string"?live.nativeTurnToCanonical.get(data.parentPromptId)??(this.store.session(id).activeTurnId===data.parentPromptId?data.parentPromptId:undefined):undefined;
+            child=this.observeNativeSubagent(id,{childSessionId:data.childSessionId,name:data.name,status:data.status},live.bindingGeneration,parentTurnId);
+          }
+          source={...source,payload:{...source.payload,data:child?{sessionId:child.sessionId,status:child.status}:{}}};
+        }
         if(source.type==='notice'&&source.payload.code==='SUBAGENT_THREAD_STARTED'){
           const evidence=source.payload.extensions;
           const current=this.store.session(id);
@@ -1311,6 +1597,13 @@ export class HarnessHost {
         else if(source.type==="item/delta"&&source.payload.kind==="patch"&&source.payload.value&&typeof source.payload.value==="object"&&"type" in source.payload.value){assertDefinition<Item>("Item",source.payload.value);source={...source,payload:{...source.payload,value:await this.prepareItem(id,source.payload.value) as unknown as JsonValue}};}
         const safe=this.redactor(id).event({type:source.type,payload:source.payload} as Parameters<SecretRedactor["event"]>[0]);
         const event=this.store.appendSource({...item.value,...safe} as AhpEvent,live.bindingGeneration);if(event)this.publish(event);
+        if(source.type==='extension'&&source.payload.name==='x-anureo/grok-queue'&&source.payload.version==='1'&&source.payload.method==='queue/changed'){
+          const data=source.payload.data;
+          if(data&&typeof data==='object'&&!Array.isArray(data)&&Array.isArray(data.entries)){
+            live.nativeQueueBusy=Boolean(data.entries.length||data.runningPromptId);
+            if(!live.nativeQueueBusy)this.scheduleQueue(id);
+          }
+        }
         if(item.value.type==="turn/completed"){this.completeQueuedTurn(id,item.value.payload.turnId,item.value.payload.status,item.value.payload.error);if(!item.value.payload.error?.outcomeUnknown)await this.turnHook("settled",id,item.value.payload.turnId,item.value.payload.status);}
         if(item.value.type==="turn/completed"||item.value.type==="interaction/resolved"||item.value.type==="session/state"||item.value.type==="session/goal")this.scheduleQueue(id);
       }

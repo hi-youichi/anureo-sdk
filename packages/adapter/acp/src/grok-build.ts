@@ -1,14 +1,26 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import type { JsonObject } from '@anureo/protocol';
-import { AcpAdapter } from './adapter';
+import { join, relative } from 'node:path';
+import type { ClientApp } from '@agentclientprotocol/sdk';
+import type { CompactStartParams, HistoryPage, HistoryReadParams, InitializeParams, InitializeResult, JsonObject, MaintenanceResult, RevertResult, SessionOpenParams, SessionRevertParams } from '@anureo/protocol';
+import { HarnessSdkError, waitForRequest, type BackendSession, type SessionEventSink } from '@anureo/sdk';
+import { AcpAdapter, type AcpBackendSession } from './adapter';
+import { GROK_QUEUE_EVENTS, GrokSessionEvents, type GrokQueueCommand, type GrokQueueCommandResult, type GrokQueueSnapshot } from './grok-events';
 import { DEFAULT_STDERR_TAIL_LINES } from './diagnostics';
+import { GROK_PLAN_REVIEW_EXTENSION, grokPlanApproval, grokUserQuestion } from './grok-interactions';
+import { grokPromptIdentity, grokPrompts, grokReplay, readGrokHistory, verifyGrokPrefix } from './grok-history';
 import { record } from './mapping';
+import { GROK_TASKS_EXTENSION, GrokTaskState, grokTaskList, grokTaskStopReceipt, type GrokBackgroundTask, type GrokBackgroundTaskStopReceipt } from './grok-tasks';
+import { GROK_SUBAGENTS_EXTENSION, grokCancelReceipt, grokChildSnapshot, grokChildUpdate, grokMessageReceipt, grokRunningChildren, publicGrokChild, type GrokChild, type GrokSubagent, type GrokSubagentCancelReceipt, type GrokSubagentMessageReceipt } from './grok-subagents';
+import { GROK_MCP_EXTENSION, GrokMcpRegistry, isGrokMcpNotification } from './grok-mcp';
+import { GROK_TERMINALS_EXTENSION, GrokTerminals, type GrokForegroundShell, type GrokShellBackgroundResult } from './grok-terminals';
+import { GROK_USAGE_EXTENSION, grokSessionUsage, type GrokSessionUsage } from './grok-usage';
+import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
 /** Authentication methods Grok Build advertises that work without a human: an API key or an already cached token. */
 const GROK_NON_INTERACTIVE_AUTH = ['xai.api_key', 'cached_token'] as const;
 const GROK_AUTH_HINT = 'Run `grok login` once, or set XAI_API_KEY (Cursor-based builds: CURSOR_API_KEY). Interactive sign-in methods such as grok.com are never used.';
+const INTERJECT_EXTENSION = { name: 'x-anureo/session-interject', version: '1' } as const;
 
 /** Configure the Grok Build command, session metadata and approval policy alongside ACP's host ports and transport options. */
 export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' | 'args' | 'authenticate' | 'sessionMeta'> {
@@ -46,6 +58,549 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
   pluginDirs?: readonly string[];
 }
 
+/** Grok Build ACP adapter with a session-scoped native interjection operation. */
+export class GrokBuildAcpAdapter extends AcpAdapter {
+  override async initialize(params: InitializeParams): Promise<InitializeResult> {
+    const result = await super.initialize(params);
+    if (this.interjectionAvailable && !result.capabilities.extensions?.some(extension => extension.name === INTERJECT_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), INTERJECT_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (!this.capabilities.extensions?.some(extension => extension.name === GROK_QUEUE_EVENTS.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_QUEUE_EVENTS];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (!this.capabilities.extensions?.some(extension => extension.name === GROK_PLAN_REVIEW_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_PLAN_REVIEW_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (this.backgroundTasksAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_TASKS_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_TASKS_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (this.subagentsAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_SUBAGENTS_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_SUBAGENTS_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (this.mcpAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_MCP_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_MCP_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (this.terminalsAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_TERMINALS_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_TERMINALS_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    if (this.usageAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_USAGE_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
+    const interactions = [...new Set([...(this.capabilities.interactions ?? []), 'userInput' as const])];
+    this.capabilities.interactions = interactions;
+    result.capabilities.interactions = [...interactions];
+    this.capabilities.compact = result.capabilities.compact = this.compactionAvailable;
+    const fork = this.forkAvailable ? ['before', 'through'] as const : [];
+    const revert = this.rewindAvailable ? ['conversation'] as const : [];
+    this.capabilities.session = { ...this.capabilities.session, fork: [...fork], revert: [...revert], history: this.replayAvailable };
+    result.capabilities.session = { ...result.capabilities.session, fork: [...fork], revert: [...revert], history: this.replayAvailable };
+    return result;
+  }
+
+  private interjectionAvailable = true;
+  private compactionAvailable = true;
+  private forkAvailable = true;
+  private replayAvailable = true;
+  private rewindAvailable = true;
+  private backgroundTasksAvailable = true;
+  private readonly backgroundTasks = new WeakMap<AcpBackendSession, GrokTaskState>();
+  private subagentsAvailable = true;
+  private subagentMessagingAvailable = true;
+  private readonly subagents = new WeakMap<AcpBackendSession, Map<string, GrokChild>>();
+  private mcpAvailable = true;
+  private terminalsAvailable = true;
+  private usageAvailable = true;
+  readonly nativeTerminals = new GrokTerminals((method, params) => this.call(method, params),
+    (params, onLateReply) => this.createNativeTerminal(params, onLateReply), sessionId => {
+      if (!this.terminalsAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+      return this.liveSession(sessionId);
+    }, async () => {
+      this.terminalsAvailable = false;
+      this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_TERMINALS_EXTENSION.name);
+      await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawCapabilityExtension(GROK_TERMINALS_EXTENSION.name)));
+    });
+  readonly mcp = new GrokMcpRegistry((method, params) => this.call(method, params), sessionId => {
+    if (!this.mcpAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    return this.liveSession(sessionId);
+  }, async () => {
+    this.mcpAvailable = false;
+    this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_MCP_EXTENSION.name);
+    await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawCapabilityExtension(GROK_MCP_EXTENSION.name)));
+  });
+  private readonly observations = new WeakMap<AcpBackendSession, GrokSessionEvents>();
+
+  private eventsFor(session: AcpBackendSession): GrokSessionEvents {
+    let events = this.observations.get(session);
+    if (!events) { events = new GrokSessionEvents(); this.observations.set(session, events); }
+    return events;
+  }
+
+  override vendorPromptPending(session: AcpBackendSession): boolean { return this.eventsFor(session).hasPendingPrompt; }
+
+  override async vendorPromptUpdate(session: AcpBackendSession, update: Record<string, unknown>, metadata: Record<string, unknown>): Promise<boolean> {
+    if (!session.hydrating) this.nativeTerminals.observeShell(session, session.interactionTurn, update);
+    return this.eventsFor(session).promptUpdate(session, update, metadata);
+  }
+
+  listForegroundShells(sessionId: string): GrokForegroundShell[] {
+    return this.nativeTerminals.listForegroundShells(sessionId, this.liveSession(sessionId).interactionTurn);
+  }
+
+  backgroundForegroundShell(sessionId: string, toolCallId: string): Promise<GrokShellBackgroundResult> {
+    return this.nativeTerminals.backgroundForegroundShell(sessionId, this.liveSession(sessionId).interactionTurn, toolCallId);
+  }
+
+  /** Totals are scoped to the current Grok process and its attached session. */
+  async readSessionUsage(sessionId: string): Promise<GrokSessionUsage> {
+    if (!this.usageAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.liveSession(sessionId);
+    try {
+      const response = await this.call('_x.ai/session/usage', { sessionId: session.nativeId });
+      if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+      return grokSessionUsage(response);
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.usageAvailable = false;
+        this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_USAGE_EXTENSION.name);
+        await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(GROK_USAGE_EXTENSION.name)));
+      }
+      throw error;
+    }
+  }
+
+  protected override ignoreUnattachedNotification(nativeId: string, method: string): boolean {
+    // Initial MCP discovery can run before the client's native session binding is established.
+    if (isGrokMcpNotification(method)) return true;
+    // ACP also streams the child itself. Its transcript is read separately from the parent's events.
+    return [...this.sessions.values()].some(session=>this.subagents.get(session)?.has(nativeId));
+  }
+
+  override async releaseVendorSession(session: AcpBackendSession): Promise<void> {
+    await this.nativeTerminals.close(session);
+  }
+
+  private async createNativeTerminal(params: unknown, onLateReply: (reply: unknown) => Promise<void>): Promise<unknown> {
+    let reply: Promise<unknown> | undefined;
+    try {
+      return await waitForRequest(() => reply = this.agent.request('_x.ai/terminal/create', params), {}, this.options.requestTimeoutMs ?? 30_000);
+    } catch (cause) {
+      const error = errorFromNative(cause);
+      if (reply && error.code === 'REQUEST_TIMEOUT') void reply.then(onLateReply).catch(() => {});
+      throw error;
+    }
+  }
+
+  protected override async vendorNotification(session: AcpBackendSession, method: string, params: Record<string, unknown>): Promise<boolean> {
+    if (await this.vendorGlobalNotification(session, method)) return true;
+    const update = record(params.update);
+    if (method === '_x.ai/session_notification' && (update.sessionUpdate === 'subagent_spawned' || update.sessionUpdate === 'subagent_finished')) {
+      const children = this.childrenOf(session);
+      const child = grokChildUpdate(update, session.nativeId, children.get(String(update.child_session_id)));
+      if (child) {
+        children.set(child.childSessionId, child);
+        if (!session.hydrating) await this.publishChild(session, child);
+      }
+      return true;
+    }
+    const taskNotification = method === '_x.ai/task_backgrounded' || method === '_x.ai/task_completed';
+    if (method === '_x.ai/session_notification' || taskNotification) {
+      const tasks = this.tasksFor(session);
+      if (tasks.notification(params, session.nativeId)) {
+        this.nativeTerminals.observeBackgroundedShell(session, update);
+        if (this.backgroundTasksAvailable && !session.hydrating) await this.publishTasks(session, tasks);
+        return true;
+      }
+      if (taskNotification) return true;
+    }
+    return this.eventsFor(session).notification(session, method, params);
+  }
+
+  protected override async vendorGlobalNotification(session: AcpBackendSession, method: string): Promise<boolean> {
+    if (!isGrokMcpNotification(method)) return false;
+    if (this.mcpAvailable && !session.hydrating) {
+      await session.sink.emit({ type: 'extension', payload: { ...GROK_MCP_EXTENSION, method: 'catalog/changed', data: {} } });
+    }
+    return true;
+  }
+
+  override backgroundTaskCount(session: AcpBackendSession): number | undefined {
+    return this.backgroundTasksAvailable ? this.backgroundTasks.get(session)?.running : undefined;
+  }
+
+  private childrenOf(session: AcpBackendSession): Map<string, GrokChild> {
+    let children = this.subagents.get(session);
+    if (!children) { children = new Map(); this.subagents.set(session, children); }
+    return children;
+  }
+
+  private async publishChild(session: AcpBackendSession, child: GrokChild): Promise<void> {
+    if (!session.acceptsPeerTraffic) return;
+    const data = publicGrokChild(child, this.subagentMessagingAvailable);
+    await session.sink.emit({ type: 'extension', payload: {
+      ...GROK_SUBAGENTS_EXTENSION, method: 'subagent/changed',
+      data: { ...data, ...(child.parentPromptId ? { parentPromptId: child.parentPromptId } : {}) },
+    } });
+  }
+
+  async listSubagents(sessionId: string): Promise<GrokSubagent[]> {
+    const session = this.liveSession(sessionId);
+    const children = this.childrenOf(session);
+    if (!this.subagentsAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const before = new Map(children);
+    let running: GrokChild[];
+    try {
+      running = grokRunningChildren(await this.call('_x.ai/subagent/list_running', { sessionId: session.nativeId }), session.nativeId);
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.subagentsAvailable = false;
+        this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_SUBAGENTS_EXTENSION.name);
+        await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(GROK_SUBAGENTS_EXTENSION.name)));
+        throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+      }
+      throw error;
+    }
+    for (const child of running) {
+      const existing = children.get(child.childSessionId);
+      if (existing !== before.get(child.childSessionId) || (existing && existing.subagentId !== child.subagentId)) continue;
+      if (existing && existing.status !== 'running' && existing.status !== 'disconnected') {
+        if (child.startedAt === undefined || existing.startedAt === undefined || child.startedAt <= existing.startedAt) continue;
+      }
+      children.set(child.childSessionId, { ...existing, ...child });
+    }
+    return [...children.values()].map(child => publicGrokChild(child, this.subagentMessagingAvailable));
+  }
+
+  private async ownedChild(session: AcpBackendSession, childSessionId: string): Promise<GrokChild> {
+    const children = this.childrenOf(session);
+    if (!children.has(childSessionId)) await this.listSubagents(session.binding.sessionId);
+    const child = children.get(childSessionId);
+    if (!child) throw new HarnessSdkError('SUBAGENT_UNAVAILABLE');
+    return child;
+  }
+
+  private async inspectChild(session: AcpBackendSession, childSessionId: string): Promise<GrokChild> {
+    const child = await this.ownedChild(session, childSessionId);
+    const snapshot = grokChildSnapshot(await this.call('_x.ai/subagent/get', { subagentId: child.subagentId, block: false }), session.nativeId, child);
+    const children = this.childrenOf(session);
+    const current = children.get(childSessionId)!;
+    if (current !== child) return current;
+    const result: GrokChild = snapshot ? { ...child, ...snapshot } : { ...child, status: child.status === 'running' ? 'disconnected' : child.status };
+    children.set(childSessionId, result);
+    if (result.status !== child.status) await this.publishChild(session, result);
+    return result;
+  }
+
+  async getSubagent(sessionId: string, childSessionId: string): Promise<GrokSubagent> {
+    return publicGrokChild(await this.inspectChild(this.liveSession(sessionId), childSessionId), this.subagentMessagingAvailable);
+  }
+
+  async cancelSubagent(sessionId: string, childSessionId: string): Promise<GrokSubagentCancelReceipt> {
+    const session = this.liveSession(sessionId);
+    const child = await this.inspectChild(session, childSessionId);
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    if (child.status === 'disconnected') throw new HarnessSdkError('SUBAGENT_UNAVAILABLE');
+    if (child.status !== 'running') return { status: 'already-finished' };
+    return grokCancelReceipt(await this.call('_x.ai/subagent/cancel', { subagentId: child.subagentId }), child.subagentId);
+  }
+
+  async messageSubagent(sessionId: string, childSessionId: string, text: string, queue: boolean): Promise<GrokSubagentMessageReceipt> {
+    if (!text.length || Buffer.byteLength(text) > 32 * 1024) throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    const child = await this.inspectChild(session, childSessionId);
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    if (child.status !== 'running') throw new HarnessSdkError('SUBAGENT_UNAVAILABLE');
+    if (!child.address || !this.subagentMessagingAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    try {
+      return grokMessageReceipt(await this.call('_x.ai/subagent/message', {
+        sessionId: session.nativeId, agentAddress: child.address, queue, content: [{ type: 'text', text }],
+      }));
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.subagentMessagingAvailable = false;
+        await this.publishChild(session, child);
+        throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+      }
+      throw error;
+    }
+  }
+
+  async readLiveSubagentHistory(sessionId: string, childSessionId: string, params: Pick<HistoryReadParams, 'cursor' | 'limit'>): Promise<HistoryPage> {
+    const session = this.liveSession(sessionId);
+    const child = await this.ownedChild(session, childSessionId);
+    return readGrokHistory(this.call.bind(this), { sessionId: child.childSessionId, cwd: session.cwd }, session.state, { ...params, sessionId }, true);
+  }
+
+  /** Verify the spawn edge in the parent's native transcript before reading a detached child's history. */
+  async readPersistedSubagentHistory(parentSessionId: string, childSessionId: string, cwd: string, params: Pick<HistoryReadParams, 'cursor' | 'limit'>): Promise<HistoryPage> {
+    const call = this.call.bind(this);
+    for await (const update of grokReplay(call, { sessionId: parentSessionId, cwd }, undefined, '_x.ai/session/update')) {
+      if (update.sessionUpdate !== 'subagent_spawned' || update.child_session_id !== childSessionId || !grokChildUpdate(update, parentSessionId)) continue;
+      return readGrokHistory(call, { sessionId: childSessionId, cwd }, undefined, { ...params, sessionId: childSessionId }, true);
+    }
+    throw new HarnessSdkError('SUBAGENT_RELATION_MISMATCH');
+  }
+
+  private tasksFor(session: AcpBackendSession): GrokTaskState {
+    let tasks = this.backgroundTasks.get(session);
+    if (!tasks) { tasks = new GrokTaskState(); this.backgroundTasks.set(session, tasks); }
+    return tasks;
+  }
+
+  private async publishTasks(session: AcpBackendSession, state: GrokTaskState): Promise<void> {
+    if (!session.acceptsPeerTraffic) return;
+    const tasks = state.changedSnapshot();
+    if (tasks) await session.sink.emit({ type: 'extension', payload: { ...GROK_TASKS_EXTENSION, method: 'tasks/changed', data: { tasks } } });
+  }
+
+  /** Read this native session's background-task registry, with display metadata. */
+  async listBackgroundTasks(sessionId: string): Promise<GrokBackgroundTask[]> {
+    const session = this.liveSession(sessionId);
+    if (!this.backgroundTasksAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const tasks = this.tasksFor(session);
+    const before = tasks.beginRead();
+    try {
+      const response = await this.call('_x.ai/task/list', { sessionId: session.nativeId });
+      tasks.replace(grokTaskList(response, session.nativeId), before);
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.backgroundTasksAvailable = false;
+        this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_TASKS_EXTENSION.name);
+        await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(GROK_TASKS_EXTENSION.name)));
+        throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+      }
+      throw error;
+    }
+    await this.publishTasks(session, tasks);
+    return tasks.tasks;
+  }
+
+  /** Stop a running background task listed under this SDK session's native identity. */
+  async stopBackgroundTask(sessionId: string, taskId: string): Promise<GrokBackgroundTaskStopReceipt> {
+    const session = this.liveSession(sessionId);
+    const tasks = await this.listBackgroundTasks(sessionId);
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    const task = tasks.find(row => row.id === taskId);
+    if (!task) throw new HarnessSdkError('GROK_TASK_NOT_FOUND');
+    if (task.status !== 'running') return { taskId, status: 'already-finished' };
+    const response = await this.call('_x.ai/task/kill', { sessionId: session.nativeId, taskId, source: 'clientUi' });
+    return grokTaskStopReceipt(response, taskId);
+  }
+
+  /** Read the latest native queue snapshot observed on this open SDK session. */
+  queueSnapshot(sessionId: string): GrokQueueSnapshot | undefined {
+    return this.eventsFor(this.liveSession(sessionId)).queueSnapshot;
+  }
+
+  /** Send a control notification and wait for its effect when Grok publishes confirming evidence. */
+  async updateQueue(sessionId: string, command: GrokQueueCommand): Promise<GrokQueueCommandResult> {
+    const session = this.liveSession(sessionId);
+    return this.eventsFor(session).command(command, (method, params) =>
+      this.agent.notify(method, { ...params, sessionId: session.nativeId }), Math.min(this.options.requestTimeoutMs ?? 8000, 8000));
+  }
+
+  private liveSession(sessionId: string): AcpBackendSession {
+    const session = this.sessions.get(sessionId);
+    if (!session?.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_NOT_FOUND');
+    return session;
+  }
+
+  override promptMetadata(turnId: string): JsonObject { return { promptId: turnId }; }
+
+  override promptEchoId(update: Record<string, unknown>, metadata: Record<string, unknown>, turnId: string): string | undefined {
+    if (metadata.promptId !== turnId) return undefined;
+    return grokPromptIdentity(update)?.messageId;
+  }
+
+  override async openSession(params: SessionOpenParams, sink: SessionEventSink): Promise<BackendSession> {
+    if (params.mode !== 'fork') return super.openSession(params, sink);
+    if (!this.forkAvailable || !this.capabilities.session?.resume) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const { fork, cwd, ...rest } = params;
+    const localSource = this.sessions.get(fork.sourceSessionId);
+    const source = fork.nativeRef ?? localSource?.binding.nativeRef;
+    if (!source || source.provider !== 'acp') throw new HarnessSdkError('SESSION_BINDING_MISMATCH');
+    if (localSource?.activeTurn) throw new HarnessSdkError('SESSION_BUSY');
+    const sourceCwd = fork.sourceCwd ?? localSource?.cwd ?? cwd;
+    const call = this.call.bind(this);
+    const prompts = await grokPrompts(call, { sessionId: source.value, cwd: sourceCwd });
+    const boundary = prompts.find(prompt => prompt.messageId === (fork.boundary.nativeTurnId ?? fork.boundary.turnId));
+    if (!boundary) throw new HarnessSdkError('TURN_NOT_FOUND', 'The Grok prompt is absent from the current replay');
+    const target = boundary.promptIndex - (fork.boundary.relation === 'before' ? 1 : 0);
+    if (target < 0) {
+      // Grok's inclusive index cannot express an empty prefix. Open a fresh native session for it.
+      return super.openSession({ ...rest, cwd, mode: 'new', binding: { ...params.binding, nativeRef: undefined } }, sink);
+    }
+
+    let result: Record<string, unknown>;
+    try {
+      result = record(await this.call('_x.ai/session/fork', {
+        sourceSessionId: source.value, sourceCwd, newCwd: cwd, targetPromptIndex: target,
+      }));
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.forkAvailable = false;
+        this.capabilities.session = { ...this.capabilities.session, fork: [] };
+        await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawExtension('fork')));
+      }
+      throw error;
+    }
+    const receipt = record(result.result ?? result);
+    const { newSessionId, parentSessionId, newCwd } = receipt;
+    if (typeof newSessionId !== 'string' || !/^[a-z0-9_-]+$/i.test(newSessionId) || newSessionId === source.value ||
+        parentSessionId !== source.value || typeof newCwd !== 'string' || relative(cwd, newCwd)) {
+      throw new HarnessSdkError('PROTOCOL_ERROR', 'Invalid Grok fork receipt', false, true);
+    }
+    // Fork copies are persisted. A subsequent read/load failure does not prove the fork did not happen.
+    try {
+      await verifyGrokPrefix(call, { sessionId: newSessionId, cwd }, prompts.filter(prompt => prompt.promptIndex <= target));
+      return await super.openSession({ ...rest, cwd, mode: 'resume', binding: {
+        ...params.binding, nativeRef: { provider: 'acp', value: newSessionId },
+      } }, sink);
+    } catch (error) {
+      throw new HarnessSdkError('GROK_FORK_ATTACHMENT_FAILED', 'Could not verify and load the native fork', false, true, {
+        nativeRef: { provider: 'acp', value: newSessionId },
+        ...(error instanceof HarnessSdkError ? { causeCode: error.code } : {}),
+      });
+    }
+  }
+
+  override async historyNative(params: HistoryReadParams): Promise<HistoryPage> {
+    if (!this.replayAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.sessions.get(params.sessionId);
+    if (!session?.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_NOT_FOUND');
+    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    try {
+      return await readGrokHistory(this.call.bind(this), { sessionId: session.nativeId, cwd: session.cwd }, session.state, params);
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.replayAvailable = false;
+        this.forkAvailable = false;
+        this.rewindAvailable = false;
+        this.capabilities.session = { ...this.capabilities.session, history: false, fork: [], revert: [] };
+        await Promise.allSettled([...this.sessions.values()].map(async session => {
+          await session.withdrawExtension('history');
+          await session.withdrawExtension('fork');
+          await session.withdrawExtension('revert');
+        }));
+      }
+      throw error;
+    }
+  }
+
+  override async revertNative(params: SessionRevertParams): Promise<RevertResult> {
+    if (!this.rewindAvailable || params.scope !== 'conversation') throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.sessions.get(params.sessionId);
+    if (!session?.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_NOT_FOUND');
+    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    const scope = { sessionId: session.nativeId, cwd: session.cwd };
+    const call = this.call.bind(this);
+    const prompts = await grokPrompts(call, scope);
+    const boundary = prompts.find(prompt => prompt.messageId === (params.boundary.nativeTurnId ?? params.boundary.turnId));
+    if (!boundary) throw new HarnessSdkError('TURN_NOT_FOUND', 'The Grok prompt is absent from the current replay');
+    const target = boundary.promptIndex + (params.boundary.relation === 'through' ? 1 : 0);
+    const removed = prompts.filter(prompt => prompt.promptIndex >= target);
+    if (!removed.length) return { appliedScope: 'conversation', boundary: params.boundary, removedNativeTurnIds: [] };
+    if (!removed.some(prompt => prompt.promptIndex === target)) throw new HarnessSdkError('HISTORY_IDENTITY_MISMATCH');
+    let result: Record<string, unknown>;
+    try {
+      // Grok's own client commits conversation-only rewind with force=true. The mode leaves files intact.
+      result = record(await this.call('_x.ai/rewind/execute', {
+        sessionId: session.nativeId, targetPromptIndex: target, mode: 'conversation_only', force: true,
+      }));
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.rewindAvailable = false;
+        this.capabilities.session = { ...this.capabilities.session, revert: [] };
+        await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawExtension('revert')));
+      }
+      throw error;
+    }
+    const receipt = record(result.result ?? result);
+    if (receipt.success === false) throw new HarnessSdkError('GROK_REWIND_REFUSED');
+    if (receipt.success !== true || receipt.mode !== 'conversation_only' || receipt.target_prompt_index !== target) {
+      throw new HarnessSdkError('PROTOCOL_ERROR', 'Invalid Grok rewind receipt', false, true);
+    }
+    await verifyGrokPrefix(call, scope, prompts.filter(prompt => prompt.promptIndex < target));
+    return { appliedScope: 'conversation', boundary: params.boundary, removedNativeTurnIds: removed.map(prompt => prompt.messageId) };
+  }
+
+  protected override registerVendorRequests(app: ClientApp): void {
+    app.onRequest('_x.ai/ask_user_question', grokUserQuestion, ({ params, requestId }) =>
+      this.requestVendorInteraction(params.sessionId, requestId, { ...params.request, interactionId: `grok-question:${requestId}` }, params.respond));
+    app.onRequest('_x.ai/exit_plan_mode', grokPlanApproval, ({ params, requestId }) =>
+      this.requestVendorInteraction(params.sessionId, requestId, { ...params.request, interactionId: `grok-plan:${requestId}` }, params.respond));
+  }
+
+  override async compactNative(params: CompactStartParams): Promise<MaintenanceResult> {
+    if (!this.compactionAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.sessions.get(params.sessionId);
+    if (!session?.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_NOT_FOUND');
+    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    let result: unknown;
+    try {
+      result = await this.call('_x.ai/compact_conversation', { sessionId: session.nativeId });
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.compactionAvailable = false;
+        this.capabilities.compact = false;
+        await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawExtension('compact')));
+      }
+      throw error;
+    }
+    if (result === null || typeof result !== 'object' || Array.isArray(result) || Object.keys(result).length) {
+      throw new HarnessSdkError('PROTOCOL_ERROR', 'Invalid Grok compaction receipt', false, true);
+    }
+    return { maintenanceId: params.requestId, status: 'completed' };
+  }
+
+  /**
+   * Queue text in an open SDK session with an active prompt. Grok picks up the text at
+   * a safe point and may run it as a follow-up if the prompt ends before it does so.
+   * The receipt confirms native queue acceptance. It carries no turn or delivery confirmation.
+   */
+  async interject(sessionId: string, text: string, interjectionId?: string): Promise<{ status: 'queued' }> {
+    if (typeof text !== 'string' || !text.trim()) {
+      throw new HarnessSdkError('INVALID_PARAMS', 'Interjection text must be non-empty');
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session?.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_NOT_FOUND');
+    if (!session.state.activeTurnIds.length) throw new HarnessSdkError('TURN_NOT_ACTIVE');
+    if (!this.interjectionAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    if (interjectionId !== undefined) {
+      if (typeof interjectionId !== 'string' || !interjectionId.trim()) throw new HarnessSdkError('INVALID_PARAMS');
+      this.eventsFor(session).rememberInterjection(interjectionId);
+    }
+
+    let result: Record<string, unknown>;
+    try {
+      result = record(await this.call('_x.ai/interject', { sessionId: session.nativeId, text, ...(interjectionId ? { interjectionId } : {}) }));
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) await this.withdrawInterjection();
+      throw error;
+    }
+    // Unified Grok wraps the extension payload in an additional result field.
+    const receipt = record(result.result ?? result);
+    if (receipt.status !== 'queued') {
+      throw new HarnessSdkError('PROTOCOL_ERROR', 'Invalid Grok interjection receipt', false, true);
+    }
+    return { status: 'queued' };
+  }
+
+  private async withdrawInterjection(): Promise<void> {
+    if (!this.interjectionAvailable) return;
+    this.interjectionAvailable = false;
+    this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== INTERJECT_EXTENSION.name);
+    await Promise.allSettled([...this.sessions.values()].map(session => session.withdrawCapabilityExtension(INTERJECT_EXTENSION.name)));
+  }
+}
+
 /**
  * Create an ACP adapter for Grok Build, launching `grok --no-auto-update agent --no-leader stdio` by default.
  * Pass it to createClient to start the transport and negotiate ACP, then await client disposal when finished.
@@ -58,18 +613,19 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
  * The preset sets a 120,000 ms native request wait (excluding session/prompt) when requestTimeoutMs is omitted.
  * Native structured output uses Grok's prompt metadata when explicitly enabled on a compatible build.
  */
-export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): AcpAdapter {
+export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): GrokBuildAcpAdapter {
   const {
     grokHome, authMethodId, nativeStructuredOutput = false, autoApprove = false, alwaysApprove = false, agentArgs = [],
     rules, systemPromptOverride, agentProfile, pluginDirs, ...rest
   } = options;
   const meta: JsonObject = {
+    clientUserMessageEcho: true,
     ...(rules !== undefined ? { rules } : {}),
     ...(systemPromptOverride !== undefined ? { systemPromptOverride } : {}),
     ...(agentProfile !== undefined ? { agentProfile } : {}),
     ...(pluginDirs ? { pluginDirs: [...pluginDirs] } : {}),
   };
-  return new AcpAdapter({
+  return new GrokBuildAcpAdapter({
     stderrTailLines: DEFAULT_STDERR_TAIL_LINES,
     requestTimeoutMs: 120_000,
     ...rest,

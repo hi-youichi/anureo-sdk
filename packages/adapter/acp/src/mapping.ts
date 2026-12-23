@@ -114,7 +114,7 @@ export class AcpUpdateMapper {
    * synchronously before reading or publishing state. Enable subagents only after negotiation.
    */
   constructor(
-    private readonly sink: SessionEventSink,
+    private readonly sink: Pick<SessionEventSink, 'emit'>,
     private readonly getTurn: () => string | undefined,
     private readonly state: () => SessionState,
     private readonly setState: (data: Record<string, unknown>) => void,

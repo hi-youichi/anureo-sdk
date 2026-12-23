@@ -5,7 +5,6 @@ import { createGrokBuildAcpAdapter } from '@anureo/adapter-acp'
 // Stream one reply from Grok Build over ACP and answer tool approvals.
 // Requires the `grok` CLI on PATH (override with ANUREO_GROK_BIN) and credentials from `grok login`
 // or XAI_API_KEY. Override the model with ANUREO_GROK_MODEL and the prompt with ANUREO_GROK_PROMPT.
-// Only the standard ACP surface is bridged; Grok's x.ai/* extensions are not.
 
 const terminal = createInterface({ input: process.stdin, output: process.stdout })
 

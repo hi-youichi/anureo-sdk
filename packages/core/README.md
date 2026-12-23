@@ -235,7 +235,8 @@ for ordering, failure, and ownership contracts.
 
 The root currently exports `NativeIdentityMap` for native-to-SDK ID mapping,
 `InteractionRegistry` for tracking native interaction responses, and
-`SecretRedactor` for filtering marked secrets.
+`SecretRedactor` for filtering marked secrets. Adapters use `OUTPUT_SERVER_NAME` to preserve
+the private structured-output connection when replacing native MCP attachments.
 `@anureo/sdk/structured-output-stdio` is an internal package entry that core
 resolves to launch the stdio bridge subprocess.
 
