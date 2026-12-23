@@ -32,6 +32,11 @@ import {
   type GrokHunkTrackingMode, type GrokTrackedFile, type GrokTrackedHunk,
   type GrokTrackedSummary, type GrokTrackedFileContents, type GrokHunkSelection,
 } from './grok-hunks';
+import {
+  GROK_GIT_ROOT, GROK_GIT_STATUS, GROK_GIT_FILE, GROK_GIT_DIFF, GROK_GIT_INFO, GROK_GIT_BRANCHES, GROK_GIT_HEAD,
+  grokGitRoot, grokGitStatus, grokGitFile, grokGitDiff, grokGitInfo,
+  type GrokGitStatus, type GrokGitInfo, type GrokGitFile, type GrokGitDiff, type GrokGitFileVersion,
+} from './grok-git';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -46,6 +51,7 @@ const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestio
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
 const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
 const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION, GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION] as const;
+const GROK_GIT_EXTENSIONS = [GROK_GIT_ROOT, GROK_GIT_STATUS, GROK_GIT_FILE, GROK_GIT_DIFF, GROK_GIT_INFO, GROK_GIT_BRANCHES, GROK_GIT_HEAD] as const;
 const GROK_HUNK_EXTENSIONS = [GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION, GROK_HUNK_SUMMARY, GROK_HUNK_CONTENTS,
   ...Object.values(GROK_HUNK_BULK_ACTIONS)] as const;
 
@@ -147,7 +153,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
-    for (const { name, version } of [...GROK_LIVE_EXTENSIONS, ...(this.hunkTracking ? GROK_HUNK_EXTENSIONS : [])]) {
+    for (const { name, version } of [...GROK_LIVE_EXTENSIONS, ...GROK_GIT_EXTENSIONS, ...(this.hunkTracking ? GROK_HUNK_EXTENSIONS : [])]) {
       if (this.unavailableLiveExtensions.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
@@ -379,6 +385,57 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     }
   }
 
+
+  async readGitStatus(sessionId: string): Promise<GrokGitStatus> {
+    const session = this.liveSession(sessionId), root = await this.readGitRoot(session);
+    const reply = await this.readSessionDetails(session, GROK_GIT_STATUS, {
+      gitRoot: root, includeUntracked: true, includeStats: true, includePatches: false,
+    });
+    return grokGitStatus(reply, root, session.cwd);
+  }
+
+  async readGitInfo(sessionId: string): Promise<GrokGitInfo> {
+    const session = this.liveSession(sessionId), root = await this.readGitRoot(session);
+    const [info, branches, head] = await Promise.all([
+      this.readSessionDetails(session, GROK_GIT_INFO, { gitRoot: root }),
+      this.readSessionDetails(session, GROK_GIT_BRANCHES, { gitRoot: root }),
+      this.readSessionDetails(session, GROK_GIT_HEAD, { gitRoot: root }),
+    ]);
+    return grokGitInfo(info, branches, head, root);
+  }
+
+  async readGitFile(sessionId: string, file: string, version: GrokGitFileVersion): Promise<GrokGitFile> {
+    if (version !== 'HEAD' && version !== 'working') throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    const { root, path, repoPath } = await this.gitFilePath(session, file);
+    const reply = await this.readSessionDetails(session, GROK_GIT_FILE, { gitRoot: root, paths: [repoPath], version });
+    return grokGitFile(reply, { path, version }, root, session.cwd);
+  }
+
+  async readGitDiff(sessionId: string, file: string): Promise<GrokGitDiff | null> {
+    const session = this.liveSession(sessionId);
+    const { root, path, repoPath } = await this.gitFilePath(session, file);
+    const reply = await this.readSessionDetails(session, GROK_GIT_DIFF, {
+      gitRoot: root, paths: [repoPath], from: 'HEAD', to: 'working', includePatch: true, includeContent: true, stashIfDirty: false,
+    });
+    return grokGitDiff(reply, path, root, session.cwd);
+  }
+
+  private async readGitRoot(session: AcpBackendSession): Promise<string> {
+    const result = await this.readSessionDetails(session, GROK_GIT_ROOT, { currentWorkingDirectory: session.cwd });
+    return grokGitRoot(result, session.cwd);
+  }
+
+  private async gitFilePath(session: AcpBackendSession, file: string): Promise<{ root: string; path: string; repoPath: string }> {
+    const path = grokTrackedPath(session.cwd, file);
+    if (!path || path.split('/').some(segment => segment.toLowerCase() === '.git')
+        || !(await this.pathsBelongToGrokWorkspace(session, [path]))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    const root = await this.readGitRoot(session);
+    const repoPath = grokTrackedPath(root, resolve(session.cwd, path));
+    if (!repoPath) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    return { root, path, repoPath };
+  }
+
   async listTrackedFiles(sessionId: string): Promise<GrokTrackedFile[]> {
     if (!this.hunkTracking) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     const session = this.liveSession(sessionId);
@@ -410,10 +467,10 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     const session = this.liveSession(sessionId);
     const summary = grokTrackedSummary(await this.readSessionDetails(session, GROK_HUNK_SUMMARY), session.cwd);
     const all = grokHunkSelection(await this.readSessionDetails(session, GROK_HUNKS), session.cwd, { type: 'all' });
-    if (all.length === summary.pendingHunks && await this.canReviewGrokPaths(session, all.map(hunk => hunk.path))) {
+    if (all.length === summary.pendingHunks && await this.pathsBelongToGrokWorkspace(session, all.map(hunk => hunk.path))) {
       summary.allHunkIds = all.map(hunk => hunk.id);
     }
-    const turns = await Promise.all(summary.turns.map(async turn => await this.canReviewGrokPaths(session, turn.files) ? turn : undefined));
+    const turns = await Promise.all(summary.turns.map(async turn => await this.pathsBelongToGrokWorkspace(session, turn.files) ? turn : undefined));
     return { ...summary, turns: turns.filter(turn => turn !== undefined) };
   }
 
@@ -422,7 +479,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     const session = this.liveSession(sessionId);
     const path = grokTrackedPath(session.cwd, file);
     if (!path || !(await this.listTrackedFiles(sessionId)).some(item => item.path === path)
-        || !(await this.canReviewGrokPaths(session, [path]))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+        || !(await this.pathsBelongToGrokWorkspace(session, [path]))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
     const contents = grokTrackedContents(
       await this.readSessionDetails(session, GROK_HUNK_CONTENTS), session.cwd, new Set([path]),
     );
@@ -449,14 +506,14 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     if (selected.length !== expected.size || selected.some(hunk => !expected.delete(hunk.id))) {
       throw new HarnessSdkError('GROK_HUNK_SELECTION_CHANGED');
     }
-    if (!(await this.canReviewGrokPaths(session, selected.map(hunk => hunk.path)))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (!(await this.pathsBelongToGrokWorkspace(session, selected.map(hunk => hunk.path)))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
     const params: JsonObject = selection.type === 'file' ? { path: resolve(session.cwd, selection.file) }
       : selection.type === 'turn' ? { promptIndex: selection.promptIndex } : {};
     await this.applyTrackedReview(session, extension, { ...params, action }, selected.length);
     return { action, affectedCount: selected.length };
   }
 
-  private async canReviewGrokPaths(session: AcpBackendSession, paths: (string | undefined)[]): Promise<boolean> {
+  private async pathsBelongToGrokWorkspace(session: AcpBackendSession, paths: (string | undefined)[]): Promise<boolean> {
     const cwd = resolve(session.cwd);
     for (const path of new Set(paths)) {
       if (!path || (!this.options.connect && !(await isLocalGrokTrackedPath(cwd, path)))) return false;
@@ -613,7 +670,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return after;
   }
 
-  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number] | typeof GROK_HUNK_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number] | typeof GROK_HUNK_EXTENSIONS[number] | typeof GROK_GIT_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
     if (this.unavailableLiveExtensions.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     try {
       const reply = await this.call(extension.method, { ...options, sessionId: session.nativeId });

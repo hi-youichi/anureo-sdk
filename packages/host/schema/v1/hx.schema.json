@@ -2872,6 +2872,324 @@
       },
       "additionalProperties": false
     },
+    "HxNativeGitChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previousPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitStatus": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isWorktree": {
+          "type": "boolean"
+        },
+        "staged": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeGitChange"
+          }
+        },
+        "unstaged": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeGitChange"
+          }
+        }
+      },
+      "required": [
+        "isWorktree",
+        "staged",
+        "unstaged"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitStatusResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "$ref": "#/$defs/HxNativeGitStatus"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitBranch": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current": {
+          "type": "boolean"
+        },
+        "remote": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "current",
+        "remote"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitInfo": {
+      "type": "object",
+      "properties": {
+        "vcsKind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "currentBranch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "defaultBranch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeGitBranch"
+          }
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "branches",
+        "remotes"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitInfoResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "info": {
+          "$ref": "#/$defs/HxNativeGitInfo"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "info"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitFileParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "version": {
+          "enum": [
+            "HEAD",
+            "working"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "file",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "enum": [
+            "HEAD",
+            "working"
+          ]
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "version",
+        "binary"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitFileResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "file": {
+          "$ref": "#/$defs/HxNativeGitFile"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitDiffParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "sessionId",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitDiff": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previousPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "patch": {
+          "type": "string"
+        },
+        "oldText": {
+          "type": "string"
+        },
+        "newText": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitDiffResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "diff": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HxNativeGitDiff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "diff"
+      ],
+      "additionalProperties": false
+    },
     "HxNativeTrackedFile": {
       "type": "object",
       "properties": {
@@ -6926,6 +7244,22 @@
     "hx.nativeSkills.list": [
       "HxNativeSkillsListParams",
       "HxNativeSkillsListResult"
+    ],
+    "hx.nativeGit.status": [
+      "HxSessionGetParams",
+      "HxNativeGitStatusResult"
+    ],
+    "hx.nativeGit.info": [
+      "HxSessionGetParams",
+      "HxNativeGitInfoResult"
+    ],
+    "hx.nativeGit.file": [
+      "HxNativeGitFileParams",
+      "HxNativeGitFileResult"
+    ],
+    "hx.nativeGit.diff": [
+      "HxNativeGitDiffParams",
+      "HxNativeGitDiffResult"
     ],
     "hx.nativeHunks.files": [
       "HxSessionGetParams",

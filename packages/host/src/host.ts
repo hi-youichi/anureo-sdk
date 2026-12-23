@@ -20,6 +20,7 @@ import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpComman
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
 import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeHunkSelectionReviewParams, HxNativeHunkSelectionReviewReceipt, HxNativeHunkSummary, HxNativeTrackedFileContents, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
+import type { HxNativeGitStatus, HxNativeGitInfo, HxNativeGitFile, HxNativeGitDiff } from './legacy-protocol';
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -43,6 +44,12 @@ export interface RuntimeRegistration {
   suggestNativePrompt?:(client:Client,sessionId:string)=>Promise<{suggestion:string|null}>;
   askNativeSideQuestion?:(client:Client,sessionId:string,question:string)=>Promise<{answer:string;forkId?:string}>;
   promoteNativeSideQuestion?:(client:Client,sessionId:string,forkId:string,title:string)=>Promise<NonNullable<SessionBinding['nativeRef']>>;
+  nativeGit?: {
+    status:(client:Client,sessionId:string)=>Promise<HxNativeGitStatus>;
+    info:(client:Client,sessionId:string)=>Promise<HxNativeGitInfo>;
+    file:(client:Client,sessionId:string,file:string,version:HxNativeGitFile["version"])=>Promise<HxNativeGitFile>;
+    diff:(client:Client,sessionId:string,file:string)=>Promise<HxNativeGitDiff|null>;
+  };
   nativeHunks?: {
     files:(client:Client,sessionId:string)=>Promise<HxNativeTrackedFile[]>;
     list:(client:Client,sessionId:string,file:string)=>Promise<HxNativeTrackedHunk[]>;
@@ -512,7 +519,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -584,6 +591,17 @@ export class HarnessHost {
         const reader=field==="catalog"?live.registration.readNativeCommands:field==="info"?live.registration.readNativeInfo:live.registration.readNativeUsage;
         if(!reader)throw new HostError("CAPABILITY_UNSUPPORTED");
         const data=await reader(live.client,record.id);
+        await this.authorizedSession(connection,p,"viewer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
+      }
+      case "hx.nativeGit.status":case "hx.nativeGit.info":case "hx.nativeGit.file":case "hx.nativeGit.diff":{
+        const live=this.requireLive(record.id),port=live.registration.nativeGit;
+        if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const field=method==="hx.nativeGit.status"?"status":method==="hx.nativeGit.info"?"info":method==="hx.nativeGit.file"?"file":"diff";
+        const data=field==="status"?await port.status(live.client,record.id):field==="info"?await port.info(live.client,record.id)
+          :field==="file"?await port.file(live.client,record.id,str(p,"file"),p.version as HxNativeGitFile["version"])
+          :await port.diff(live.client,record.id,str(p,"file"));
         await this.authorizedSession(connection,p,"viewer");
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
         return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});

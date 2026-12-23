@@ -168,6 +168,8 @@ Set `hunkTracking: 'agent_only'` to review agent edits in a Git workspace, or us
 
 Use `readTrackedSummary` to get the pending changes by Grok prompt index and `readTrackedFileContents` to inspect the baseline and current version of a tracked file. With `reviewTrackedSelection`, pass the exact pending hunk IDs you reviewed and select a file, a Grok prompt index, or the whole session. A selection that has changed returns `GROK_HUNK_SELECTION_CHANGED`.
 
+Use `readGitStatus`, `readGitInfo`, `readGitFile` and `readGitDiff` on a live Grok session to read its native Git state. File and diff requests are scoped to the session workspace and use workspace-relative paths. File reads support `HEAD` and `working`. Repository details include the current ref, branches and remote names.
+
 Read Grok's configured extensions with `adapter.listHooks(session.id)` and `adapter.listPlugins(session.id)`. Set a known entry's state with `setHookEnabled` or `setPluginEnabled`, and reload the catalog with `reloadHooks` or `reloadPlugins`. Changes apply to the runtime's Grok configuration. Successful mutations return the refreshed catalog and any required follow-up action.
 
 Use `adapter.askSideQuestion(session.id, question)` to ask a text question in a live Grok session, including while its main turn is running. The call resolves to the separate answer and includes `forkId` when Grok supplies it. Call `adapter.promoteSideQuestion(session.id, forkId, title)` on the same live session to persist that conversation and obtain its native session reference. Grok Build 2.0.15 holds the promoted conversation until the originating ACP process exits. Dispose that client before opening the promoted conversation through a new client.
