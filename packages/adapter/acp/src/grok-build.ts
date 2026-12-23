@@ -34,9 +34,10 @@ import {
 } from './grok-hunks';
 import {
   GROK_GIT_ROOT, GROK_GIT_STATUS, GROK_GIT_FILE, GROK_GIT_DIFF, GROK_GIT_INFO, GROK_GIT_BRANCHES, GROK_GIT_HEAD,
-  GROK_GIT_WRITES, grokGitMutationReceipt, withGrokGitIndex, isGrokGitWorkspaceFile,
+  GROK_GIT_WRITES, GROK_GIT_REPOSITORY_COMMANDS, grokCommitReceipt, grokCheckoutReceipt,
+  grokGitMutationReceipt, withGrokGitIndex, isGrokGitWorkspaceFile,
   grokGitRoot, grokGitStatus, grokGitFile, grokGitDiff, grokGitInfo,
-  type GrokGitStatus, type GrokGitInfo, type GrokGitFile, type GrokGitDiff, type GrokGitFileVersion, type GrokGitDiffTarget, type GrokGitFileCommand, type GrokGitFileCommandResult,
+  type GrokGitStatus, type GrokGitInfo, type GrokGitFile, type GrokGitDiff, type GrokGitFileVersion, type GrokGitDiffTarget, type GrokGitFileCommand, type GrokGitFileCommandResult, type GrokGitRepositoryCommand, type GrokGitRepositoryCommandResult,
 } from './grok-git';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
@@ -52,7 +53,7 @@ const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestio
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
 const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
 const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION, GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION] as const;
-const GROK_GIT_EXTENSIONS = [GROK_GIT_ROOT, GROK_GIT_STATUS, GROK_GIT_FILE, GROK_GIT_DIFF, GROK_GIT_INFO, GROK_GIT_BRANCHES, GROK_GIT_HEAD, ...Object.values(GROK_GIT_WRITES)] as const;
+const GROK_GIT_EXTENSIONS = [GROK_GIT_ROOT, GROK_GIT_STATUS, GROK_GIT_FILE, GROK_GIT_DIFF, GROK_GIT_INFO, GROK_GIT_BRANCHES, GROK_GIT_HEAD, ...Object.values(GROK_GIT_WRITES), ...Object.values(GROK_GIT_REPOSITORY_COMMANDS)] as const;
 const GROK_HUNK_EXTENSIONS = [GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION, GROK_HUNK_SUMMARY, GROK_HUNK_CONTENTS,
   ...Object.values(GROK_HUNK_BULK_ACTIONS)] as const;
 
@@ -435,7 +436,10 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       const initial = await this.readGitStatus(sessionId);
       const staged = initial.staged.find(entry => entry.path === path);
       const unstaged = initial.unstaged.find(entry => entry.path === path);
-      if (!staged && !unstaged && command.type !== 'stageContent') throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+      if (!staged && !unstaged) {
+        if (command.type === 'stage') await this.readGitFile(sessionId, path, 'working');
+        else if (command.type !== 'stageContent') throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+      }
       if (command.type === 'discard' && (unstaged?.type === 'untracked'
           || [staged, unstaged].some(entry => entry && /^renam/i.test(entry.type) && !entry.previousPath))) {
         throw new HarnessSdkError('GROK_GIT_DISCARD_UNAVAILABLE');
@@ -475,6 +479,84 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
         throw this.gitWriteUnconfirmed();
       }
     });
+  }
+
+
+  async applyGitRepositoryCommand(sessionId: string, command: GrokGitRepositoryCommand): Promise<GrokGitRepositoryCommandResult> {
+    const session = this.liveSession(sessionId);
+    const extension = GROK_GIT_REPOSITORY_COMMANDS[command.type];
+    if (!extension) throw new HarnessSdkError('INVALID_PARAMS');
+    this.assertGitWriteReady(session);
+    const root = await this.readGitRoot(session);
+    if (relative(root, resolve(session.cwd))) throw new HarnessSdkError('GROK_GIT_REPOSITORY_SCOPE_REQUIRED');
+    return withGrokGitIndex(root, async () => {
+      this.assertGitWriteReady(session);
+      const previous = await this.readGitStatus(sessionId);
+      const reply = await this.executeGitRepositoryCommand(session, root, command, extension);
+      try {
+        const status = await this.readGitStatus(sessionId);
+        const base = { action: command.type, status, ...(previous.commit ? { previousCommit: previous.commit } : {}) };
+        switch (command.type) {
+          case 'commit': {
+            const { sha, remoteWarning } = grokCommitReceipt(reply);
+            if (!status.commit || (!command.sync && status.commit !== sha)) throw this.gitWriteUnconfirmed();
+            return { ...base, ...(remoteWarning ? { remoteWarning } : {}) };
+          }
+          case 'stash': {
+            grokGitMutationReceipt(reply);
+            if (status.staged.length || status.unstaged.some(item => command.includeUntracked || item.type !== 'untracked')) {
+              throw this.gitWriteUnconfirmed();
+            }
+            return { ...base, stashed: true };
+          }
+          case 'checkout':
+            grokGitMutationReceipt(reply);
+            if (status.branch !== command.branch) throw this.gitWriteUnconfirmed();
+            return base;
+          case 'checkoutCommit': {
+            const { stashed } = grokCheckoutReceipt(reply);
+            if (!status.commit || /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(command.commit)
+                && status.commit.toLowerCase() !== command.commit.toLowerCase()) throw this.gitWriteUnconfirmed();
+            return { ...base, stashed };
+          }
+          case 'checkoutSessionHead': {
+            const { stashed } = grokCheckoutReceipt(reply);
+            if (!status.commit) throw this.gitWriteUnconfirmed();
+            return { ...base, stashed };
+          }
+        }
+      } catch {
+        throw this.gitWriteUnconfirmed();
+      }
+    });
+  }
+
+  private async executeGitRepositoryCommand(
+    session: AcpBackendSession, root: string, command: GrokGitRepositoryCommand,
+    extension: typeof GROK_GIT_REPOSITORY_COMMANDS[keyof typeof GROK_GIT_REPOSITORY_COMMANDS],
+  ): Promise<unknown> {
+    switch (command.type) {
+      case 'commit':
+        if (!command.message.trim() || command.message.includes('\0')) throw new HarnessSdkError('INVALID_PARAMS');
+        break;
+      case 'checkout':
+      case 'checkoutCommit': {
+        const ref = command.type === 'checkout' ? command.branch : command.commit;
+        if (!ref || ref.startsWith('-') || /[\s\x00-\x1f]/.test(ref)) throw new HarnessSdkError('INVALID_PARAMS');
+        break;
+      }
+    }
+    const { type, ...params } = command;
+    this.assertGitWriteReady(session);
+    try {
+      return await this.readSessionDetails(session, extension, { ...params, gitRoot: root });
+    } catch (error) {
+      if (error instanceof HarnessSdkError && type === 'checkoutSessionHead' && error.code === 'INVALID_PARAMS') {
+        throw new HarnessSdkError('GROK_GIT_SESSION_HEAD_UNAVAILABLE');
+      }
+      if (error instanceof HarnessSdkError && error.code === 'SESSION_CLOSED') throw this.gitWriteUnconfirmed();
+      throw error;
+    }
   }
 
   private assertGitWriteReady(session: AcpBackendSession): void {

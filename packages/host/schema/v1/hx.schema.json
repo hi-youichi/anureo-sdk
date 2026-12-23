@@ -2927,6 +2927,9 @@
           "items": {
             "$ref": "#/$defs/HxNativeGitChange"
           }
+        },
+        "isRepositoryRoot": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2947,6 +2950,12 @@
           "$ref": "#/$defs/HxNativeGitStatus"
         },
         "canEdit": {
+          "type": "boolean"
+        },
+        "canManageRepository": {
+          "type": "boolean"
+        },
+        "canPublish": {
           "type": "boolean"
         }
       },
@@ -3356,6 +3365,187 @@
           "properties": {
             "result": {
               "$ref": "#/$defs/HxNativeGitFileCommandReceipt"
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeGitRepositoryCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "commit"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "amend": {
+              "type": "boolean"
+            },
+            "signoff": {
+              "type": "boolean"
+            },
+            "push": {
+              "type": "boolean"
+            },
+            "sync": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stash"
+            },
+            "includeUntracked": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "checkout"
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "create": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "branch"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "checkoutCommit"
+            },
+            "commit": {
+              "type": "string",
+              "minLength": 1
+            },
+            "stashIfDirty": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "commit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "checkoutSessionHead"
+            },
+            "stashIfDirty": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeGitRepositoryCommandParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "$ref": "#/$defs/HxNativeGitRepositoryCommand"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitRepositoryCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "commit",
+            "stash",
+            "checkout",
+            "checkoutCommit",
+            "checkoutSessionHead"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/HxNativeGitStatus"
+        },
+        "previousCommit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stashed": {
+          "type": "boolean"
+        },
+        "remoteWarning": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeGitRepositoryCommandResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeGitRepositoryCommandReceipt"
             }
           }
         }
@@ -7435,6 +7625,10 @@
     "hx.nativeGit.command": [
       "HxNativeGitFileCommandParams",
       "HxNativeGitFileCommandResult"
+    ],
+    "hx.nativeGit.repositoryCommand": [
+      "HxNativeGitRepositoryCommandParams",
+      "HxNativeGitRepositoryCommandResult"
     ],
     "hx.nativeHunks.files": [
       "HxSessionGetParams",

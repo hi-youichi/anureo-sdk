@@ -1,6 +1,6 @@
 {
   "name": "@anureo/app",
-  "version": "0.3.49",
+  "version": "0.3.50",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Read-only embedded applications with a QuickJS guest and a Bun stdio host",

@@ -1,6 +1,6 @@
 {
   "name": "anureo-sdk-workspace",
-  "version": "0.3.49",
+  "version": "0.3.50",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.2",

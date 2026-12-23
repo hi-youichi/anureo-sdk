@@ -20,7 +20,7 @@ import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpComman
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
 import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeHunkSelectionReviewParams, HxNativeHunkSelectionReviewReceipt, HxNativeHunkSummary, HxNativeTrackedFileContents, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
-import type { HxNativeGitStatus, HxNativeGitInfo, HxNativeGitFile, HxNativeGitDiff, HxNativeGitDiffParams, HxNativeGitFileCommand, HxNativeGitFileCommandReceipt } from './legacy-protocol';
+import type { HxNativeGitStatus, HxNativeGitInfo, HxNativeGitFile, HxNativeGitDiff, HxNativeGitDiffParams, HxNativeGitFileCommand, HxNativeGitFileCommandReceipt, HxNativeGitRepositoryCommand, HxNativeGitRepositoryCommandReceipt } from './legacy-protocol';
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -50,6 +50,7 @@ export interface RuntimeRegistration {
     file:(client:Client,sessionId:string,file:string,version:HxNativeGitFile["version"])=>Promise<HxNativeGitFile>;
     diff:(client:Client,sessionId:string,file:string,target?:HxNativeGitDiffParams["target"])=>Promise<HxNativeGitDiff|null>;
     command?:(client:Client,sessionId:string,command:HxNativeGitFileCommand)=>Promise<HxNativeGitFileCommandReceipt>;
+    repositoryCommand?:(client:Client,sessionId:string,command:HxNativeGitRepositoryCommand)=>Promise<HxNativeGitRepositoryCommandReceipt>;
   };
   nativeHunks?: {
     files:(client:Client,sessionId:string)=>Promise<HxNativeTrackedFile[]>;
@@ -187,13 +188,15 @@ const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
 const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
 const nativeGitCommand="hx.nativeGit.command";
+const nativeGitRepositoryCommand="hx.nativeGit.repositoryCommand";
+const nativeGitWrites=new Set<HxMethod>([nativeGitCommand,nativeGitRepositoryCommand]);
 const nativeHunkReview="hx.nativeHunks.review";
 const nativeHunkSelectionReview="hx.nativeHunks.reviewSelection";
 const nativeHunkWrites=new Set<HxMethod>([nativeHunkReview,nativeHunkSelectionReview]);
 const nativeSideQuestion="hx.session.nativeSideQuestion";
 const promoteSideQuestion="hx.session.nativeSideQuestion.promote";
 const sideQuestionWrites=new Set<string>([nativeSideQuestion,promoteSideQuestion]);
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",nativeGitCommand,...nativeHunkWrites,...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...nativeAssistanceWrites,...sideQuestionWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...nativeGitWrites,...nativeHunkWrites,...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...nativeAssistanceWrites,...sideQuestionWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,...nativeAssistanceWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
@@ -434,7 +437,7 @@ export class HarnessHost {
     const privacy=this.redactor(id);
     if(method==="hx.session.config.set")return privacy.state(result as unknown as Parameters<SecretRedactor["state"]>[0]) as unknown as JsonValue;
     if(method.startsWith("hx.goal."))return privacy.goal(result as unknown as Parameters<SecretRedactor["goal"]>[0]) as unknown as JsonValue;
-    if(method===nativeGitCommand||nativeHunkWrites.has(method)||method===nativeSideQuestion||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method)||nativeAssistanceWrites.has(method))return privacy.json(result);
+    if(nativeGitWrites.has(method)||nativeHunkWrites.has(method)||method===nativeSideQuestion||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method)||nativeAssistanceWrites.has(method))return privacy.json(result);
     if(result&&typeof result==="object"&&!Array.isArray(result)&&result.config&&typeof result.config==="object")return {...result,config:privacy.json(result.config)};
     return result;
   }
@@ -521,7 +524,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-grok-git-v1","native-grok-git-command-v1","native-grok-git-repository-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -610,8 +613,14 @@ export class HarnessHost {
             if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
             throw cause;
           });
+        const canManageRepository=canEdit&&!!port.repositoryCommand&&(data as HxNativeGitStatus).isRepositoryRoot===true;
+        const principal=this.principal(connection);
+        const canPublish=canManageRepository&&!principal.service&&await this.runtimeAdministration(principal).then(()=>true,cause=>{
+          if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+          throw cause;
+        });
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
-        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data,...(field==="status"?{canEdit}:{})});
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data,...(field==="status"?{canEdit,canManageRepository,canPublish}:{})});
       }
       case "hx.nativeHunks.files":case "hx.nativeHunks.list":case "hx.nativeHunks.summary":case "hx.nativeHunks.contents":{
         const live=this.requireLive(record.id),port=live.registration.nativeHunks;
@@ -885,6 +894,13 @@ export class HarnessHost {
     const projectId=record?.projectId??str(p,"projectId");
     const principal=await this.access(connection,projectId,create?"maintainer":["hx.session.archive","hx.session.restore"].includes(method)?"member":"maintainer");
     if(nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))await this.runtimeAdministration(principal);
+    if(method===nativeGitRepositoryCommand){
+      const command=p.command as HxNativeGitRepositoryCommand;
+      if(command.type==="commit"&&(command.push||command.sync)){
+        if(principal.service)throw new HostError("PROJECT_FORBIDDEN");
+        await this.runtimeAdministration(principal);
+      }
+    }
     const target=record?.id??projectId,key=str(p,"idempotencyKey"),digest=this.store.digest(p);
     const reservation=await this.serial(target,async()=>{
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");
@@ -893,7 +909,7 @@ export class HarnessHost {
       const current=record?this.store.session(record.id):undefined;
       if(current&&revisionRequired.has(method)&&p.expectedRevision!==current.revision)throw new HostError("REVISION_CONFLICT");
       if(current&&method.startsWith("hx.queue.")&&p.expectedQueueRevision!==this.store.queue(current.id).revision)throw new HostError("QUEUE_REVISION_CONFLICT");
-      if(current&&(method===nativeGitCommand||nativeHunkWrites.has(method)||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))&&p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
+      if(current&&(nativeGitWrites.has(method)||nativeHunkWrites.has(method)||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))&&p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
       if(current&&sideQuestionWrites.has(method)){
         if(p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
         if(p.expectedTurnId!==undefined&&p.expectedTurnId!==current.activeTurnId)throw new HostError("TURN_NOT_ACTIVE");
@@ -909,10 +925,10 @@ export class HarnessHost {
       if(current&&["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.assertProductIdle(current);
       if(current?.permissionDowngrade&&!p._trusted&&!["hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel","hx.session.close","hx.queue.clear","hx.queue.remove","hx.queue.pause"].includes(method)&&!(current.permissionDowngrade.state==="failed"&&method==="hx.session.harness.set"))throw new HostError("PERMISSION_DOWNGRADE_PENDING");
       if(current?.archived&&method!=="hx.session.restore")throw new HostError("SESSION_ARCHIVED");
-      const controlWrite=!!current&&(method===nativeGitCommand||nativeHunkWrites.has(method)||sideQuestionWrites.has(method)||["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method));
+      const controlWrite=!!current&&(nativeGitWrites.has(method)||nativeHunkWrites.has(method)||sideQuestionWrites.has(method)||["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method));
       if(controlWrite&&(this.controlBusy.has(target)||this.bindingBusy.has(target)))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
-      const exclusive=!!current&&(method===nativeGitCommand||nativeHunkWrites.has(method)||metadataWrites.has(method)||nativeAssistanceWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
+      const exclusive=!!current&&(nativeGitWrites.has(method)||nativeHunkWrites.has(method)||metadataWrites.has(method)||nativeAssistanceWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
       // Codex updates its existing Goal independently of the active turn.
       const mayEditLiveGoal=method==="hx.goal.set"&&current?.adapterId==="codex"&&current.goal?.status==="active";
       const mayResumeLiveGoal=method==="hx.goal.resume"&&current?.adapterId==="codex"&&!!current.goal?.goal;
@@ -1152,6 +1168,12 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case nativeGitRepositoryCommand:{
+        const live=this.requireLive(id),port=live.registration.nativeGit;
+        if(!port?.repositoryCommand)throw new HostError("CAPABILITY_UNSUPPORTED");
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return port.repositoryCommand(live.client,id,p.command as HxNativeGitRepositoryCommand);
+      }
       case nativeGitCommand:{
         const live=this.requireLive(id),port=live.registration.nativeGit;
         if(!port?.command)throw new HostError("CAPABILITY_UNSUPPORTED");

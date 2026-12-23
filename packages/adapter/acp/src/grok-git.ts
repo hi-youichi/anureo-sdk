@@ -26,6 +26,7 @@ export interface GrokGitStatus {
   branch?: string;
   commit?: string;
   isWorktree: boolean;
+  isRepositoryRoot: boolean;
   staged: GrokGitChange[];
   unstaged: GrokGitChange[];
 }
@@ -112,6 +113,7 @@ export function grokGitStatus(reply: unknown, root: string, cwd: string): GrokGi
   const branch = string(result.branch), head = commit(result.commit);
   return {
     ...(branch ? { branch } : {}), ...(head ? { commit: head } : {}), isWorktree: result.isWorktree,
+    isRepositoryRoot: relative(root, resolve(cwd)) === '',
     staged: result.staged.flatMap(raw => change(record(raw), root, cwd) ?? []),
     unstaged: result.unstaged.flatMap(raw => change(record(raw), root, cwd) ?? []),
   };
@@ -203,4 +205,43 @@ export function grokGitMutationReceipt(reply: unknown, stagedPath?: string): voi
       || stagedPath !== undefined && (!Array.isArray(paths) || paths.length !== 1 || paths[0] !== stagedPath)) {
     throw new HarnessSdkError('GROK_GIT_RESULT_UNCONFIRMED', 'Grok did not confirm the Git operation', false, true);
   }
+}
+
+export const GROK_GIT_REPOSITORY_COMMANDS = {
+  commit: { name: 'x-anureo/grok-git-commit', version: '1', method: '_x.ai/git/commit' },
+  stash: { name: 'x-anureo/grok-git-stash', version: '1', method: '_x.ai/git/stash' },
+  checkout: { name: 'x-anureo/grok-git-checkout', version: '1', method: '_x.ai/git/checkout' },
+  checkoutCommit: { name: 'x-anureo/grok-git-checkout-commit', version: '1', method: '_x.ai/git/checkout_commit' },
+  checkoutSessionHead: { name: 'x-anureo/grok-git-checkout-session-head', version: '1', method: '_x.ai/git/checkout_session_head' },
+} as const;
+
+export type GrokGitRepositoryCommand =
+  | { type: 'commit'; message: string; amend?: boolean; signoff?: boolean; push?: boolean; sync?: boolean }
+  | { type: 'stash'; includeUntracked?: boolean }
+  | { type: 'checkout'; branch: string; create?: boolean }
+  | { type: 'checkoutCommit'; commit: string; stashIfDirty?: boolean }
+  | { type: 'checkoutSessionHead'; stashIfDirty?: boolean };
+
+export interface GrokGitRepositoryCommandResult {
+  action: GrokGitRepositoryCommand['type'];
+  status: GrokGitStatus;
+  previousCommit?: string;
+  stashed?: boolean;
+  remoteWarning?: boolean;
+}
+
+export function grokCommitReceipt(reply: unknown): { sha: string; remoteWarning: boolean } {
+  const result = record(payload(reply)), sha = commit(result.commitHash);
+  if (!sha) throw new HarnessSdkError('GROK_GIT_RESULT_UNCONFIRMED', 'Grok did not confirm a new Git commit', false, true);
+  const warnings = record(reply).warning ?? result.warning;
+  return { sha, remoteWarning: typeof warnings === 'string' && warnings.length > 0 };
+}
+
+export function grokCheckoutReceipt(reply: unknown): { stashed: boolean } {
+  const result = record(reply);
+  const entry = 'checked_out' in result ? result : record(payload(reply));
+  if (entry.checked_out !== true || typeof entry.stashed !== 'boolean') {
+    throw new HarnessSdkError('GROK_GIT_CHECKOUT_UNCONFIRMED', 'Grok could not confirm the checkout', false, true);
+  }
+  return { stashed: entry.stashed };
 }
