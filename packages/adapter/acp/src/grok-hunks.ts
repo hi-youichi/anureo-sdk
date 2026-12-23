@@ -90,10 +90,94 @@ export function grokTrackedHunks(reply: unknown, cwd: string, expectedPath: stri
   });
 }
 
-export function grokHunkActionReceipt(reply: unknown): void {
+export function grokHunkActionReceipt(reply: unknown, expectedCount = 1): void {
   const result = payload(reply);
   if (result.success === false) throw new HarnessSdkError('GROK_HUNK_ACTION_REFUSED');
-  if (result.success !== true || result.affectedCount !== 1) {
+  if (result.success !== true || result.affectedCount !== expectedCount) {
     throw new HarnessSdkError('GROK_HUNK_ACTION_UNCONFIRMED', 'Grok did not confirm the requested change review', false, true);
   }
+}
+
+export const GROK_HUNK_SUMMARY = { name: 'x-anureo/grok-hunk-summary', version: '1', method: '_x.ai/hunk-tracker/get-summary' } as const;
+export const GROK_HUNK_CONTENTS = { name: 'x-anureo/grok-hunk-contents', version: '1', method: '_x.ai/hunk-tracker/get-all-file-contents' } as const;
+export const GROK_HUNK_BULK_ACTIONS = {
+  file: { name: 'x-anureo/grok-hunk-file-action', version: '1', method: '_x.ai/hunk-tracker/file-action' },
+  turn: { name: 'x-anureo/grok-hunk-turn-action', version: '1', method: '_x.ai/hunk-tracker/turn-action' },
+  all: { name: 'x-anureo/grok-hunk-all-action', version: '1', method: '_x.ai/hunk-tracker/all-action' },
+} as const;
+
+export type GrokHunkSelection = { type: 'file'; file: string } | { type: 'turn'; promptIndex: number } | { type: 'all' };
+
+export interface GrokTrackedSummary {
+  pendingHunks: number;
+  filesModified: number;
+  acceptedHunks: number;
+  rejectedHunks: number;
+  turns: { promptIndex: number; hunkIds: string[]; files: string[] }[];
+  allHunkIds?: string[];
+}
+
+const contentStatuses = ['full', 'missing', 'binary', 'tooLarge', 'lfsPointer', 'symlink'] as const;
+
+export interface GrokTrackedContent {
+  status: typeof contentStatuses[number] | 'unavailable';
+  byteLength?: number;
+  content?: string;
+}
+
+export interface GrokTrackedFileContents {
+  path: string;
+  baseline: GrokTrackedContent;
+  current: GrokTrackedContent;
+}
+
+export function grokHunkSelection(reply: unknown, cwd: string, selection: GrokHunkSelection) {
+  const { hunks } = payload(reply);
+  if (!Array.isArray(hunks)) throw new HarnessSdkError('GROK_HUNK_CATALOG_BAD_RESPONSE');
+  return hunks.map(raw => {
+    const hunk = record(raw);
+    if (typeof hunk.id !== 'string' || !hunk.id || typeof hunk.path !== 'string') {
+      throw new HarnessSdkError('GROK_HUNK_CATALOG_BAD_RESPONSE');
+    }
+    const source = record(hunk.source);
+    const promptIndex = source.type === 'agentEdit' ? count(source.prompt_index) : undefined;
+    return { id: hunk.id, path: grokTrackedPath(cwd, hunk.path), promptIndex };
+  }).filter(hunk => selection.type === 'all'
+    || (selection.type === 'turn' ? hunk.promptIndex === selection.promptIndex : hunk.path === selection.file));
+}
+
+export function grokTrackedSummary(reply: unknown, cwd: string): GrokTrackedSummary {
+  const result = payload(reply);
+  const stats = record(result.stats);
+  const pendingHunks = count(result.pendingHunks), filesModified = count(result.filesModified);
+  const acceptedHunks = count(stats.acceptedHunks), rejectedHunks = count(stats.rejectedHunks);
+  if (pendingHunks === undefined || filesModified === undefined || acceptedHunks === undefined
+      || rejectedHunks === undefined || !Array.isArray(result.turns)) {
+    throw new HarnessSdkError('GROK_HUNK_CATALOG_BAD_RESPONSE');
+  }
+  const turns = result.turns.flatMap(raw => {
+    const turn = record(raw), promptIndex = count(turn.promptIndex);
+    const hunks = grokHunkSelection({ hunks: turn.pendingHunks }, cwd, { type: 'all' });
+    if (promptIndex === undefined || !hunks.length || hunks.some(hunk => !hunk.path || hunk.promptIndex !== promptIndex)) return [];
+    return [{ promptIndex, hunkIds: hunks.map(hunk => hunk.id), files: [...new Set(hunks.flatMap(hunk => hunk.path ?? []))] }];
+  });
+  return { pendingHunks, filesModified, acceptedHunks, rejectedHunks, turns };
+}
+
+function grokTrackedContent(raw: unknown): GrokTrackedContent {
+  const row = record(raw);
+  const byteLength = count(row.byteLen);
+  const nativeStatus = contentStatuses.find(status => status === row.status);
+  const status = nativeStatus === 'full' && typeof row.content !== 'string' ? 'unavailable' : nativeStatus ?? 'unavailable';
+  return { status, ...(byteLength === undefined ? {} : { byteLength }), ...(status === 'full' ? { content: row.content as string } : {}) };
+}
+
+export function grokTrackedContents(reply: unknown, cwd: string, files: ReadonlySet<string>): GrokTrackedFileContents[] {
+  const result = payload(reply);
+  if (!Array.isArray(result.files)) throw new HarnessSdkError('GROK_HUNK_CATALOG_BAD_RESPONSE');
+  return result.files.flatMap(raw => {
+    const entry = record(raw);
+    const path = typeof entry.path === 'string' ? grokTrackedPath(cwd, entry.path) : undefined;
+    return path && files.has(path) ? [{ path, baseline: grokTrackedContent(entry.baseline), current: grokTrackedContent(entry.current) }] : [];
+  });
 }

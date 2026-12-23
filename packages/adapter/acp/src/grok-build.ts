@@ -28,7 +28,9 @@ import {
 } from './grok-extensions-catalog';
 import {
   GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION, grokTrackedPath, isLocalGrokTrackedPath, grokTrackedFiles, grokTrackedHunks, grokHunkActionReceipt,
+  GROK_HUNK_SUMMARY, GROK_HUNK_CONTENTS, GROK_HUNK_BULK_ACTIONS, grokTrackedSummary, grokHunkSelection, grokTrackedContents,
   type GrokHunkTrackingMode, type GrokTrackedFile, type GrokTrackedHunk,
+  type GrokTrackedSummary, type GrokTrackedFileContents, type GrokHunkSelection,
 } from './grok-hunks';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
@@ -44,7 +46,8 @@ const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestio
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
 const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
 const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION, GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION] as const;
-const GROK_HUNK_EXTENSIONS = [GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION] as const;
+const GROK_HUNK_EXTENSIONS = [GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION, GROK_HUNK_SUMMARY, GROK_HUNK_CONTENTS,
+  ...Object.values(GROK_HUNK_BULK_ACTIONS)] as const;
 
 export interface GrokSideAnswer {
   answer: string;
@@ -396,18 +399,87 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   async reviewTrackedHunk(sessionId: string, file: string, hunkId: string, action: 'accept' | 'reject'): Promise<{ hunkId: string; action: 'accept' | 'reject' }> {
     if (action !== 'accept' && action !== 'reject') throw new HarnessSdkError('INVALID_PARAMS');
     const session = this.liveSession(sessionId);
-    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    this.assertHunkReviewReady(session);
     if (!(await this.listTrackedHunks(sessionId, file)).some(hunk => hunk.id === hunkId)) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    await this.applyTrackedReview(session, GROK_HUNK_ACTION, { hunkId, action }, 1);
+    return { hunkId, action };
+  }
+
+  async readTrackedSummary(sessionId: string): Promise<GrokTrackedSummary> {
+    if (!this.hunkTracking) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.liveSession(sessionId);
+    const summary = grokTrackedSummary(await this.readSessionDetails(session, GROK_HUNK_SUMMARY), session.cwd);
+    const all = grokHunkSelection(await this.readSessionDetails(session, GROK_HUNKS), session.cwd, { type: 'all' });
+    if (all.length === summary.pendingHunks && await this.canReviewGrokPaths(session, all.map(hunk => hunk.path))) {
+      summary.allHunkIds = all.map(hunk => hunk.id);
+    }
+    const turns = await Promise.all(summary.turns.map(async turn => await this.canReviewGrokPaths(session, turn.files) ? turn : undefined));
+    return { ...summary, turns: turns.filter(turn => turn !== undefined) };
+  }
+
+  async readTrackedFileContents(sessionId: string, file: string): Promise<GrokTrackedFileContents> {
+    if (!this.hunkTracking) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.liveSession(sessionId);
+    const path = grokTrackedPath(session.cwd, file);
+    if (!path || !(await this.listTrackedFiles(sessionId)).some(item => item.path === path)
+        || !(await this.canReviewGrokPaths(session, [path]))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    const contents = grokTrackedContents(
+      await this.readSessionDetails(session, GROK_HUNK_CONTENTS), session.cwd, new Set([path]),
+    );
+    if (contents.length !== 1) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    return contents[0]!;
+  }
+
+  async reviewTrackedSelection(
+    sessionId: string, selection: GrokHunkSelection, expectedHunkIds: string[], action: 'accept' | 'reject',
+  ): Promise<{ action: 'accept' | 'reject'; affectedCount: number }> {
+    if (!this.hunkTracking) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    if (action !== 'accept' && action !== 'reject') throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    this.assertHunkReviewReady(session);
+    const target = selection.type === 'file' ? grokTrackedPath(session.cwd, selection.file) : undefined;
+    if (selection.type === 'file' && target !== selection.file) throw new HarnessSdkError('INVALID_PARAMS');
+    if (selection.type === 'turn' && (!Number.isSafeInteger(selection.promptIndex) || selection.promptIndex < 0)) {
+      throw new HarnessSdkError('INVALID_PARAMS');
+    }
+    const expected = new Set(expectedHunkIds);
+    const extension = GROK_HUNK_BULK_ACTIONS[selection.type];
+    if (!extension || !expected.size || expected.size !== expectedHunkIds.length) throw new HarnessSdkError('INVALID_PARAMS');
+    const selected = grokHunkSelection(await this.readSessionDetails(session, GROK_HUNKS), session.cwd, selection);
+    if (selected.length !== expected.size || selected.some(hunk => !expected.delete(hunk.id))) {
+      throw new HarnessSdkError('GROK_HUNK_SELECTION_CHANGED');
+    }
+    if (!(await this.canReviewGrokPaths(session, selected.map(hunk => hunk.path)))) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    const params: JsonObject = selection.type === 'file' ? { path: resolve(session.cwd, selection.file) }
+      : selection.type === 'turn' ? { promptIndex: selection.promptIndex } : {};
+    await this.applyTrackedReview(session, extension, { ...params, action }, selected.length);
+    return { action, affectedCount: selected.length };
+  }
+
+  private async canReviewGrokPaths(session: AcpBackendSession, paths: (string | undefined)[]): Promise<boolean> {
+    const cwd = resolve(session.cwd);
+    for (const path of new Set(paths)) {
+      if (!path || (!this.options.connect && !(await isLocalGrokTrackedPath(cwd, path)))) return false;
+    }
+    return true;
+  }
+
+  private assertHunkReviewReady(session: AcpBackendSession): void {
     if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
     if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
-    try { grokHunkActionReceipt(await this.readSessionDetails(session, GROK_HUNK_ACTION, { hunkId, action })); }
+  }
+
+  private async applyTrackedReview(
+    session: AcpBackendSession, extension: typeof GROK_HUNK_EXTENSIONS[number], params: JsonObject, expectedCount: number,
+  ): Promise<void> {
+    this.assertHunkReviewReady(session);
+    try { grokHunkActionReceipt(await this.readSessionDetails(session, extension, params), expectedCount); }
     catch (error) {
       if (error instanceof HarnessSdkError && error.code === 'SESSION_CLOSED') {
         throw new HarnessSdkError('GROK_HUNK_ACTION_UNCONFIRMED', 'Grok closed before the change review was confirmed', false, true);
       }
       throw error;
     }
-    return { hunkId, action };
   }
 
   async listWorkspaceSessions(sessionId: string, { limit = 30, cursor }: { limit?: number; cursor?: string } = {}): Promise<GrokWorkspaceSessionPage> {

@@ -3079,6 +3079,304 @@
         }
       ]
     },
+    "HxNativeHunkTurn": {
+      "type": "object",
+      "properties": {
+        "promptIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hunkIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "promptIndex",
+        "hunkIds",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkSummary": {
+      "type": "object",
+      "properties": {
+        "pendingHunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "filesModified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acceptedHunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejectedHunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeHunkTurn"
+          }
+        },
+        "allHunkIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "pendingHunks",
+        "filesModified",
+        "acceptedHunks",
+        "rejectedHunks",
+        "turns"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkSummaryResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canReview": {
+          "type": "boolean"
+        },
+        "summary": {
+          "$ref": "#/$defs/HxNativeHunkSummary"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canReview",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTrackedContent": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "full",
+            "missing",
+            "binary",
+            "tooLarge",
+            "lfsPointer",
+            "symlink",
+            "unavailable"
+          ]
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeTrackedFileContents": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseline": {
+          "$ref": "#/$defs/HxNativeTrackedContent"
+        },
+        "current": {
+          "$ref": "#/$defs/HxNativeTrackedContent"
+        }
+      },
+      "required": [
+        "path",
+        "baseline",
+        "current"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkContentsResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canReview": {
+          "type": "boolean"
+        },
+        "contents": {
+          "$ref": "#/$defs/HxNativeTrackedFileContents"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canReview",
+        "contents"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkSelection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "file"
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "turn"
+            },
+            "promptIndex": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "promptIndex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "all"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HxNativeHunkSelectionReviewParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "selection": {
+          "$ref": "#/$defs/HxNativeHunkSelection"
+        },
+        "expectedHunkIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "action": {
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "selection",
+        "expectedHunkIds",
+        "action",
+        "idempotencyKey"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkSelectionReviewReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        },
+        "affectedCount": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "action",
+        "affectedCount"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeHunkSelectionReviewResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/HxNativeHunkSelectionReviewReceipt"
+            }
+          }
+        }
+      ]
+    },
     "HxNativeWorkspaceSession": {
       "type": "object",
       "properties": {
@@ -6640,6 +6938,18 @@
     "hx.nativeHunks.review": [
       "HxNativeHunkReviewParams",
       "HxNativeHunkReviewResult"
+    ],
+    "hx.nativeHunks.summary": [
+      "HxSessionGetParams",
+      "HxNativeHunkSummaryResult"
+    ],
+    "hx.nativeHunks.contents": [
+      "HxNativeHunkListParams",
+      "HxNativeHunkContentsResult"
+    ],
+    "hx.nativeHunks.reviewSelection": [
+      "HxNativeHunkSelectionReviewParams",
+      "HxNativeHunkSelectionReviewResult"
     ],
     "hx.nativeWorkspaceSessions.list": [
       "HxNativeWorkspaceSessionListParams",

@@ -19,7 +19,7 @@ import type { HxNativeTask, HxNativeTaskStopReceipt } from "./legacy-protocol";
 import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpCommand, HxNativeMcpReceipt, HxNativeMcpResourceResult } from "./legacy-protocol";
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
-import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
+import type { HxNativeTrackedFile, HxNativeTrackedHunk, HxNativeHunkReviewParams, HxNativeHunkSelectionReviewParams, HxNativeHunkSelectionReviewReceipt, HxNativeHunkSummary, HxNativeTrackedFileContents, HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -47,6 +47,9 @@ export interface RuntimeRegistration {
     files:(client:Client,sessionId:string)=>Promise<HxNativeTrackedFile[]>;
     list:(client:Client,sessionId:string,file:string)=>Promise<HxNativeTrackedHunk[]>;
     review:(client:Client,sessionId:string,file:string,hunkId:string,action:HxNativeHunkReviewParams['action'])=>Promise<{hunkId:string;action:HxNativeHunkReviewParams['action']}>;
+    summary?:(client:Client,sessionId:string)=>Promise<HxNativeHunkSummary>;
+    contents?:(client:Client,sessionId:string,file:string)=>Promise<HxNativeTrackedFileContents>;
+    reviewSelection?:(client:Client,sessionId:string,params:Pick<HxNativeHunkSelectionReviewParams,'selection'|'expectedHunkIds'|'action'>)=>Promise<HxNativeHunkSelectionReviewReceipt>;
   };
   nativeWorkspaceSessions?: {
     list:(client:Client,sessionId:string,options:{limit?:number;cursor?:string})=>Promise<Omit<HxNativeWorkspaceSessionListResult,'bindingGeneration'|'canImport'>>;
@@ -176,10 +179,12 @@ const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
 const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
 const nativeHunkReview="hx.nativeHunks.review";
+const nativeHunkSelectionReview="hx.nativeHunks.reviewSelection";
+const nativeHunkWrites=new Set<HxMethod>([nativeHunkReview,nativeHunkSelectionReview]);
 const nativeSideQuestion="hx.session.nativeSideQuestion";
 const promoteSideQuestion="hx.session.nativeSideQuestion.promote";
 const sideQuestionWrites=new Set<string>([nativeSideQuestion,promoteSideQuestion]);
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",nativeHunkReview,...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...nativeAssistanceWrites,...sideQuestionWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...nativeHunkWrites,...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...nativeAssistanceWrites,...sideQuestionWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,...nativeAssistanceWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
@@ -420,7 +425,7 @@ export class HarnessHost {
     const privacy=this.redactor(id);
     if(method==="hx.session.config.set")return privacy.state(result as unknown as Parameters<SecretRedactor["state"]>[0]) as unknown as JsonValue;
     if(method.startsWith("hx.goal."))return privacy.goal(result as unknown as Parameters<SecretRedactor["goal"]>[0]) as unknown as JsonValue;
-    if(method===nativeHunkReview||method===nativeSideQuestion||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method)||nativeAssistanceWrites.has(method))return privacy.json(result);
+    if(nativeHunkWrites.has(method)||method===nativeSideQuestion||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method)||nativeAssistanceWrites.has(method))return privacy.json(result);
     if(result&&typeof result==="object"&&!Array.isArray(result)&&result.config&&typeof result.config==="object")return {...result,config:privacy.json(result.config)};
     return result;
   }
@@ -507,7 +512,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-hunk-review-v1","native-hunk-selection-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -583,11 +588,14 @@ export class HarnessHost {
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
         return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
       }
-      case "hx.nativeHunks.files":case "hx.nativeHunks.list":{
+      case "hx.nativeHunks.files":case "hx.nativeHunks.list":case "hx.nativeHunks.summary":case "hx.nativeHunks.contents":{
         const live=this.requireLive(record.id),port=live.registration.nativeHunks;
         if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
-        const field=method==="hx.nativeHunks.files"?"files":"hunks";
-        const data=field==="files"?await port.files(live.client,record.id):await port.list(live.client,record.id,str(p,"file"));
+        const field=method==="hx.nativeHunks.files"?"files":method==="hx.nativeHunks.list"?"hunks"
+          :method==="hx.nativeHunks.summary"?"summary":"contents";
+        if(field==="summary"&&!port.summary||field==="contents"&&!port.contents)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const data=field==="files"?await port.files(live.client,record.id):field==="hunks"?await port.list(live.client,record.id,str(p,"file"))
+          :field==="summary"?await port.summary!(live.client,record.id):await port.contents!(live.client,record.id,str(p,"file"));
         const current=await this.authorizedSession(connection,p,"viewer");
         const canReview=!current.archived&&!current.managed&&!current.permissionDowngrade&&current.status!=="recoveryRequired"&&
           await this.authorizedSession(connection,p,"maintainer").then(()=>true,cause=>{
@@ -860,7 +868,7 @@ export class HarnessHost {
       const current=record?this.store.session(record.id):undefined;
       if(current&&revisionRequired.has(method)&&p.expectedRevision!==current.revision)throw new HostError("REVISION_CONFLICT");
       if(current&&method.startsWith("hx.queue.")&&p.expectedQueueRevision!==this.store.queue(current.id).revision)throw new HostError("QUEUE_REVISION_CONFLICT");
-      if(current&&(method===nativeHunkReview||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))&&p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
+      if(current&&(nativeHunkWrites.has(method)||method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))&&p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
       if(current&&sideQuestionWrites.has(method)){
         if(p.bindingGeneration!==(current.bindingGeneration??1))throw new HostError("BINDING_GENERATION_MISMATCH");
         if(p.expectedTurnId!==undefined&&p.expectedTurnId!==current.activeTurnId)throw new HostError("TURN_NOT_ACTIVE");
@@ -876,10 +884,10 @@ export class HarnessHost {
       if(current&&["hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"].includes(method))this.assertProductIdle(current);
       if(current?.permissionDowngrade&&!p._trusted&&!["hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel","hx.session.close","hx.queue.clear","hx.queue.remove","hx.queue.pause"].includes(method)&&!(current.permissionDowngrade.state==="failed"&&method==="hx.session.harness.set"))throw new HostError("PERMISSION_DOWNGRADE_PENDING");
       if(current?.archived&&method!=="hx.session.restore")throw new HostError("SESSION_ARCHIVED");
-      const controlWrite=!!current&&(method===nativeHunkReview||sideQuestionWrites.has(method)||["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method));
+      const controlWrite=!!current&&(nativeHunkWrites.has(method)||sideQuestionWrites.has(method)||["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method));
       if(controlWrite&&(this.controlBusy.has(target)||this.bindingBusy.has(target)))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
-      const exclusive=!!current&&(method===nativeHunkReview||metadataWrites.has(method)||nativeAssistanceWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
+      const exclusive=!!current&&(nativeHunkWrites.has(method)||metadataWrites.has(method)||nativeAssistanceWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
       // Codex updates its existing Goal independently of the active turn.
       const mayEditLiveGoal=method==="hx.goal.set"&&current?.adapterId==="codex"&&current.goal?.status==="active";
       const mayResumeLiveGoal=method==="hx.goal.resume"&&current?.adapterId==="codex"&&!!current.goal?.goal;
@@ -1119,6 +1127,13 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case nativeHunkSelectionReview:{
+        const live=this.requireLive(id),port=live.registration.nativeHunks;
+        if(!port?.reviewSelection)throw new HostError("CAPABILITY_UNSUPPORTED");
+        if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const {selection,expectedHunkIds,action}=p as HxNativeHunkSelectionReviewParams;
+        return port.reviewSelection(live.client,id,{selection,expectedHunkIds,action});
+      }
       case nativeHunkReview:{
         const live=this.requireLive(id),port=live.registration.nativeHunks;
         if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");

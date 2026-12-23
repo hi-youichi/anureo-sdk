@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.47] - 2026-12-24
+
+- Read native Grok review summaries and baseline and current file versions. Accept or reject the reviewed hunks by file, turn, or session.
+
 ## [0.3.46] - 2026-12-24
 
 - Review native Grok edits one hunk at a time, with a workspace-scoped diff and confirmed accept or reject receipt.
