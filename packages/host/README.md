@@ -54,44 +54,15 @@ the Host's per-scope authorization policy. Close the listener before the Host.
 integration surface. New applications should use `createHarnessHost` and the
 scoped dispatcher. Projection and UI presentation remain application-owned.
 
-## Swarm Workflow DSL
+## Swarm Compose and fixed Bees
 
-Set `enableWorkflowDsl: true` to expose `.workflow` files under the Swarm session workspace's `.anureo/compose/`. Sessions advertise `hostCapabilities.workflowDsl`. Send `hx.compose.dsl.inspect` with `sessionId` to list files, then include `file` to inspect its inputs, graph, or diagnostics. Submit `/compose dsl` with a JSON object containing `file`, `revision`, and `args` through the normal turn API. The Host validates the revision again against the source it compiles for execution.
-
-The internal `@anureo/host/workspace-workflow` entry point lets the CLI reuse the loader and revision checks for local workflow runs.
-
-Use `using` on a built-in or DSL-defined `agent` step to choose its execution settings. Supply the registered `runtimeConfigId` for `harness` and the selected runtime's exact model ID for `model`.
-
-Agent steps default to `approvalMode: "auto"`. A host can authorize `bypass` for a trusted session and node by returning `true` from `allowWorkflowApprovalBypass`. This applies to file-backed and inline workflows and preserves the session's native permission settings. See [Workflow DSL](../compose/README.md#declaring-agent-nodes) for all three modes.
-
-```text
-node review(document: Text) -> (summary: Text, findings: Text) = agent {
-  prompt: "Review the document. Return a short summary and a list of concrete problems."
-}
-
-workflow audit(document: Text, reviewerModel: Model): Text {
-  step check = agent review(document: document) using {
-    harness: "claude-native"
-    model: reviewerModel
-  }
-  return check.findings
-}
-```
-
-Omitting `harness` uses the Swarm session runtime. Omitting `model` lets the runtime choose its default. Use `Harness` and `Model` for workflow parameters that feed these ports. Explicit runtimes are checked when the step starts. An unavailable runtime fails the step. When a step changes harness families and inherits an explicit permission mode, Codex uses `read-only` and Claude uses `plan`. A target without a supported cross-family permission mapping fails the step.
+Set `allowComposeFiles` for trusted projects that can execute TypeScript or JavaScript Compose files with the Host process permissions. See the [Swarm Compose guide](../adapter/swarm/README.md#anureo-compose) for authoring and running tasks.
 
 Set `enableProjectBeeProfiles: true` to register project-scoped fixed Bees when a Swarm session opens. Put each `<id>.yaml` file under the workspace's own `.anureo/bees` directory. Subdirectories become categories. The loader stays within that workspace directory, skips symbolic links and junctions, and reports origins as workspace-relative paths. It skips IDs duplicated across branches and then reads up to 64 sorted candidates of at most 64 KiB each. Invalid files report `SWARM_PROFILE_LOAD_FAILED`, and duplicate IDs report `SWARM_PROFILE_ID_CONFLICT` through `onError`.
 
-The main agent receives the root catalog and calls `bee_catalog({ categoryPath })` to browse deeper levels. Use `bee_create({ profileId, profileScope: "project" })` for a chosen Bee, `beer(..., { profileId })` in Compose, or `profile: "project/<id>"` on a DSL agent step. Catalog and creation use the same session snapshot. Edits take effect on the next session open. Profile instructions steer members as prompts, so enable this only for workspaces you trust to define them.
+The main agent receives the root catalog and calls `bee_catalog({ categoryPath })` to browse deeper levels. Use `bee_create({ profileId, profileScope: "project" })` for a chosen Bee or `beer(..., { profileId })` in Compose. Catalog and creation use the same session snapshot. Edits take effect on the next session open. Profile instructions steer members as prompts, so enable this only for workspaces you trust to define them.
 
-A step with `profile` takes its execution settings from that fixed Bee. Existing `respond` and `reviewDocument` calls can supply execution settings as input ports. Use one form per step. Combining `using` with `profile`, `harness`, or `model` inputs on either built-in fails the step.
-
-The built-in catalog provides `Path`, `Document`, `ReviewFindings`, `code readDocument`, and `agent reviewDocument`. Document reads stay inside the session workspace. Use the Compose run item and its `extensions.swarm.compose.workflow` for progress and the result preview. The turn's interrupt operation signals the workflow. Workflow state can be replayed from saved Host events, and the active graph lives in memory.
-
-The same option enables the main agent to compile and run inline DSL with the
-Compose MCP tools. The catalog includes `Text`, `code readText`, `code joinText`,
-and `agent respond` for ad hoc plans. Inline source is attached to the terminal
-Compose item so clients can display the plan that actually ran.
+## Queue operations
 
 ### Restore a removed queue item
 

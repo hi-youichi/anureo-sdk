@@ -1,7 +1,6 @@
 // Compose registration and option contracts for the swarm adapter.
 import { HarnessSdkError } from '@anureo/sdk'
 import type { Client } from '@anureo/sdk'
-import type { DslCatalog, WorkflowPlan, WorkflowRun } from '@anureo/compose/dsl'
 import type { z } from 'zod'
 import { isBeeId } from '../profiles'
 import type { BeerOptions } from './beer'
@@ -52,36 +51,11 @@ export interface SwarmComposeLimits {
   maxDepth?: number
 }
 
-export type SwarmWorkflowGraph = {
-  id: string
-  nodes: Array<Pick<WorkflowPlan['nodes'][number], 'id' | 'kind' | 'action'>>
-  edges: Array<{ from: string; to: string; output: string; input: string }>
-}
-
-export interface SwarmDslWorkflow {
-  graph: SwarmWorkflowGraph
-  /** Bind the node to an explicit harness or to a fixed Bee profile. */
-  run(args: unknown, clientForNode: (nodeId: string, options?: { profile?: ComposeProfileRef; harness?: string }) => Client): WorkflowRun
-}
-
-export interface SwarmWorkflowAuthoring {
-  readonly catalog: DslCatalog
-  compile(source: string):
-    | { ok: true; workflow: SwarmDslWorkflow; inputs: WorkflowPlan['inputs'] }
-    | { ok: false; diagnostics: readonly { code: string; message: string; line: number; column: number }[] }
-}
-
 export interface SwarmComposeOptions extends SwarmComposeLimits {
   /** Registered Compose tasks available by ID. */
   registrations: readonly SwarmComposeRegistration[]
   /** Optional trusted file loader. Only the main agent can run a file through MCP. */
   loadFile?(path: string, signal: AbortSignal): Promise<SwarmComposeRegistration>
-  /** Resolve a revision-pinned declarative workflow requested by the host. */
-  loadWorkflow?(file: string, revision: string, signal: AbortSignal): Promise<SwarmDslWorkflow>
-  /** Opt in to compiling and running DSL source supplied by the main agent. */
-  workflowAuthoring?: SwarmWorkflowAuthoring
-  /** Resolve an explicit DSL harness ID to a caller-owned Client. */
-  workflowBackend?(harness: string): Client
   /** Journal directory for run manifests and step journals; omit to journal into a private scratch directory removed on session close (such runs cannot be resumed). */
   journalDirectory?: string
   /** Optional read-only fallback for resuming runs written to the former journal directory. */
@@ -93,9 +67,6 @@ export interface SwarmComposeOptions extends SwarmComposeLimits {
 export interface ParsedSwarmComposeOptions {
   readonly registrations: readonly SwarmComposeRegistration[]
   readonly loadFile?: SwarmComposeOptions['loadFile']
-  readonly loadWorkflow?: SwarmComposeOptions['loadWorkflow']
-  readonly workflowAuthoring?: SwarmWorkflowAuthoring
-  readonly workflowBackend?: SwarmComposeOptions['workflowBackend']
   readonly limits: Required<SwarmComposeLimits>
   readonly journalDirectory?: string
   readonly legacyJournalDirectory?: string
@@ -123,15 +94,8 @@ export function parseSwarmComposeRegistration(value: unknown): SwarmComposeRegis
 export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined): ParsedSwarmComposeOptions | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || !Array.isArray(value.registrations) ||
-      (value.loadFile !== undefined && typeof value.loadFile !== 'function') ||
-      (value.loadWorkflow !== undefined && typeof value.loadWorkflow !== 'function') ||
-      (value.workflowBackend !== undefined && typeof value.workflowBackend !== 'function')) {
+      (value.loadFile !== undefined && typeof value.loadFile !== 'function')) {
     throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a Compose registrations array and an optional file loader')
-  }
-  const authoring = value.workflowAuthoring
-  if (authoring !== undefined && (!authoring || typeof authoring.compile !== 'function' ||
-      !Array.isArray(authoring.catalog?.types) || !Array.isArray(authoring.catalog?.actions))) {
-    throw new HarnessSdkError('SWARM_INVALID_COMPOSE', 'Expected a workflow catalog and compiler')
   }
   const registrations = value.registrations.map(parseSwarmComposeRegistration)
   const ids = new Set(registrations.map(registration => registration.id))
@@ -155,9 +119,6 @@ export function parseSwarmComposeOptions(value: SwarmComposeOptions | undefined)
   return {
     registrations,
     loadFile: value.loadFile,
-    loadWorkflow: value.loadWorkflow,
-    workflowAuthoring: authoring,
-    workflowBackend: value.workflowBackend,
     limits,
     journalDirectory: value.journalDirectory,
     legacyJournalDirectory: value.legacyJournalDirectory,

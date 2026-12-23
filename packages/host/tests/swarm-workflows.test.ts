@@ -165,6 +165,8 @@ test.each(['registered', 'file'] as const)('Host runs a %s Compose and replays i
       await writeFile(join(directory, 'review.mjs'), 'export default { id: "review", description: "Review the project", revision: "1", run: (args, ctx) => Promise.all(args.tasks.map(task => ctx.beer(task, { name: task }))) }')
     }
     await host.request(connection, 'hx.initialize', { protocolVersions: [1], clientInfo: { name: 'test', version: '1' } })
+    await expect(host.request(connection, 'hx.compose.dsl.inspect', { sessionId: 'retired' }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_FOUND' })
     const opened = await host.request(connection, 'hx.session.create', {
       projectId: 'project', runtimeConfigId: 'fake', executionMode: 'swarm', idempotencyKey: 'create',
     })

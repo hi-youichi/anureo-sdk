@@ -227,22 +227,6 @@ when several resumes use the same source run. Bee items link to it with
 `extensions.swarm.compose.runItemId`. A journal-only replay still publishes a
 terminal run item.
 
-To bridge a declarative workflow, supply `loadWorkflow(file, revision, signal)`.
-The host directive `/compose dsl` accepts a JSON object with `file`, `revision`,
-and `args`. The loader verifies the requested revision and returns the graph
-and its runner. The Compose item carries that graph, node states and the full
-result under `extensions.swarm.compose.workflow`. Bee items carry
-`extensions.swarm.compose.workflowNodeId`. DSL graphs settle inside the calling
-turn and do not use the Compose journal. The loader's runner receives `clientForNode(nodeId, { profile, harness })`. Pass `profile` to use a fixed Bee. Pass `harness` to ask `workflowBackend` for the caller-owned Client registered under that ID. The two options are mutually exclusive. The agent can pass a model ID when it opens the node's session. The host must keep each explicitly routed client available through the lifetime of its member sessions.
-
-Set `workflowAuthoring` to let the main agent design a workflow in the current
-turn. It supplies the action catalog and compiler. The MCP tools
-`compose_dsl_catalog`, `compose_dsl_validate`, and `compose_dsl_run` let the
-agent discover actions, inspect its graph, and launch it. The catalog returns
-the current operation scope. Use that scope and a nonce as the run
-`operationKey`. A retry with the same key and arguments returns the same run.
-Poll `compose_status` for the outcome and structured result.
-
 Admission and lifecycle contracts:
 
 - Steps beyond `maxConcurrentSteps` (default 8) queue (up to `maxQueueDepthPerRun`, default 64) instead of failing; per-run delegations are capped by `maxStepsPerRun` (default 128). Workflow tasks do not consume the manual `maxTasksPerTurn`/`maxConcurrentTasks` budgets but do share the `maxBees` ceiling, waiting on bee release when full.

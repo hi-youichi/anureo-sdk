@@ -2,7 +2,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createClient, type Client, type HarnessAdapter } from '@anureo/sdk'
-import type { SwarmAdapterOptions, SwarmComposeOptions, SwarmModel } from '@anureo/adapter-swarm'
+import type { SwarmAdapterOptions, SwarmModel } from '@anureo/adapter-swarm'
 import type { AhpEvent } from '@anureo/protocol'
 import { printEvent, printResult } from './project'
 import { codexModels, claudeModels, piModels, loadSwarmModelCatalog } from './models'
@@ -27,12 +27,6 @@ const PERMISSION_MODE: Partial<Record<BackendHarness, Record<Sandbox, string>>> 
 
 export const supportsSandbox = (backend: BackendHarness): boolean => PERMISSION_MODE[backend] !== undefined
 
-export interface WorkflowExecution {
-  prompt: string
-  loadWorkflow: NonNullable<SwarmComposeOptions['loadWorkflow']>
-  signal: AbortSignal
-}
-
 export type RunOptions = {
   harness: HarnessSelection
   command?: string
@@ -47,7 +41,8 @@ export type RunOptions = {
   reviewProfile?: boolean
   reviewFeedback?: string
   verbose: boolean
-} & ({ prompt: string; workflow?: never } | { workflow: WorkflowExecution; prompt?: never })
+  prompt: string
+}
 
 export interface RunIo { out: (text: string) => void; err: (text: string) => void }
 
@@ -98,17 +93,14 @@ async function createAdapter(harness: BackendHarness, options: RunOptions, io: R
   }
 }
 
-/** Run one turn and print the stream/result contract. A workflow interrupted by the user exits 130. */
+/** Run one turn and print the stream/result contract. */
 export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
   let client: Client | undefined
   let backend: Client | undefined
-  let interrupt: (() => void) | undefined
-  const workflowSignal = options.workflow?.signal
   // Aborts the event drain on result/submit failure; events are observation only.
   const drainAbort = new AbortController()
   try {
-    workflowSignal?.throwIfAborted()
-    const { harness, workflow } = options
+    const { harness } = options
     const backendName = harness.name === 'swarm' ? harness.backend : harness.name
     const native = await createAdapter(backendName, options, io)
     const nativeAdapter = native.adapter
@@ -157,14 +149,14 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       const discoveredModels = await loadSwarmModelCatalog(native.models, message => { if (options.verbose) io.err(`anureo: ${message}\n`) }, native.effortConfigKey)
       const modelCatalog = await applyModelGuidance(discoveredModels, backendName, project, options.homeDirectory)
       const { loadSwarmCompose, composeJournalDirectory, legacyComposeJournalDirectory } = await import('./workflows')
-      const composeRegistrations = workflow ? [] : await loadSwarmCompose(options.cwd, options.homeDirectory)
+      const composeRegistrations = await loadSwarmCompose(options.cwd, options.homeDirectory)
       if (options.verbose) {
         for (const registration of composeRegistrations) io.err(`anureo: Compose registration ${registration.id} (${registration.scope}) from ${registration.sourceFile}\n`)
       }
       adapter = createSwarmAdapter({
         backend, profileEntries: profiles, profileReview, modelCatalog,
         beePromotion: { directory: join(options.homeDirectory ?? homedir(), '.anureo', 'fixed-bee-sessions') },
-        compose: workflow ? { registrations: [], loadWorkflow: workflow.loadWorkflow } : {
+        compose: {
           registrations: composeRegistrations.map(({ scope: _scope, sourceFile: _sourceFile, ...registration }) => registration),
           journalDirectory: composeJournalDirectory(project),
           legacyJournalDirectory: legacyComposeJournalDirectory(project),
@@ -174,7 +166,6 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       adapter = nativeAdapter
     }
     client = await createClient({ adapter, identity })
-    workflowSignal?.throwIfAborted()
     const permissionMode = options.sandbox && PERMISSION_MODE[backendName]?.[options.sandbox]
     const session = options.resume
       ? await client.sessions.resume({
@@ -186,7 +177,7 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
           ...(sessionInstructions && { instructions: sessionInstructions }),
           ...(options.model && { model: options.model }),
           ...(permissionMode && { permissionMode }),
-        }, { timeoutMs: DISPATCH_TIMEOUT_MS, signal: workflowSignal })
+        }, { timeoutMs: DISPATCH_TIMEOUT_MS })
     if (options.verbose) {
       const label = harness.name === 'swarm' ? `swarm:${backendName}` : backendName
       io.err(`anureo: session ${session.binding.sessionId} on ${label}\n`)
@@ -202,36 +193,24 @@ export async function runTurn(options: RunOptions, io: RunIo): Promise<number> {
       } catch { /* aborted or session closed after failure */ }
     })()
 
-    workflowSignal?.throwIfAborted()
     const turn = await session.submit({
-      input: workflow ? workflow.prompt : options.prompt,
+      input: options.prompt,
       ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema as never } : {}),
     }, { timeoutMs: DISPATCH_TIMEOUT_MS })
-    const resultPromise = turn.result({ timeoutMs: harness.name === 'swarm' ? null : DISPATCH_TIMEOUT_MS })
-    const result = workflowSignal ? await Promise.race([
-      resultPromise,
-      new Promise<never>((_, reject) => {
-        interrupt = () => { void turn.interrupt({ timeoutMs: DISPATCH_TIMEOUT_MS }).catch(reject) }
-        workflowSignal.addEventListener('abort', interrupt, { once: true })
-        if (workflowSignal.aborted) interrupt()
-      }),
-    ]) : await resultPromise
+    const result = await turn.result({ timeoutMs: harness.name === 'swarm' ? null : DISPATCH_TIMEOUT_MS })
     await draining
 
     if (options.output === 'result') printResult(result, session.binding, io.out)
     else if (result.status !== 'completed' && result.error && options.verbose) {
       io.err(`anureo: turn ${result.status}: ${result.error.code} ${result.error.message}\n`)
     }
-    if (workflowSignal && (workflowSignal.aborted || result.status === 'interrupted')) return 130
     return result.status === 'failed' ? 2 : 0
   } catch (cause) {
     // Startup/submit failures are not session events: report on stderr, keep stdout empty or event-pure.
     drainAbort.abort()
-    if (workflowSignal?.aborted) return 130
     io.err(`anureo: ${(cause as Error).message ?? String(cause)}\n`)
     return 2
   } finally {
-    if (interrupt) workflowSignal?.removeEventListener('abort', interrupt)
     await client?.dispose().catch(() => {})
     await backend?.dispose().catch(() => {})
   }

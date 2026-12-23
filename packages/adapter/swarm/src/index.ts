@@ -27,7 +27,7 @@ export { parseModelGuidance, parseModelCatalog, type ModelGuidance, type SwarmMo
 export type { SwarmResultOptions, ResultDescriptor } from './results'
 export type { SwarmMailboxOptions, CompletionNotice } from './coordination/mailbox'
 export type { SwarmComposeRegistration, SwarmComposeOptions, SwarmComposeLimits, SwarmComposeRunContext } from './compose/types'
-export type { SwarmDslWorkflow, SwarmWorkflowAuthoring, SwarmWorkflowGraph, ComposeProfileRef } from './compose/types'
+export type { ComposeProfileRef } from './compose/types'
 export { parseSwarmComposeOptions, parseSwarmComposeRegistration } from './compose/types'
 export type {
   SwarmComposeRegistration as SwarmWorkflowRegistration, SwarmComposeOptions as SwarmWorkflowOptions,
@@ -151,10 +151,10 @@ export function createSwarmAdapter(options: SwarmAdapterOptions): HarnessAdapter
       }
       const bridge = await bridges.create((name, args, signal) => wrapTool(
         runner && /^(compose|workflow)_/.test(name) ? runner.callMain(name, args, signal) : members.call(name, args, signal)),
-        { tools: compose ? [...tools, ...mainComposeTools(!!compose.loadFile, !!compose.workflowAuthoring)] : tools,
+        { tools: compose ? [...tools, ...mainComposeTools(!!compose.loadFile)] : tools,
           ...(compose ? { aliases: ['workflow_list', 'workflow_run', 'workflow_status'] } : {}) })
       try {
-        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(displayedProfiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile, !!compose?.workflowAuthoring, !!promotion, rootCatalog), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
+        const main = await backend.sessions.create({ cwd, model, instructions: mainInstructions(displayedProfiles, [...memberBackends.keys()], instructions, availableModels, compose?.registrations, !!compose?.loadFile, !!promotion, rootCatalog), permissionMode, config, mcpServers: [...(mcpServers ?? []), bridge.config] })
         if (disposed) { await releaseSession(main); throw new HarnessSdkError('RUNTIME_DISPOSED') }
         const session = new SwarmSession(params, sink, capabilities, main, members, bridge, () => { sessions.delete(session) }, runner)
         sessions.add(session)

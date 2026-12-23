@@ -2,24 +2,17 @@ import { createClient, HarnessSdkError, sdkError, type Client, type HarnessAdapt
 import { createSwarmAdapter, type SwarmModelCatalog, type SwarmComposeOptions, type SwarmBeePromotionOptions, type BeeProfileRegistration } from '@anureo/adapter-swarm'
 import { attachInteractionCapture, clientInteractionCapture, type InteractionCapture } from './interaction-capture'
 
-type SessionOptions = Parameters<Client['sessions']['create']>[0]
-export type ResolveWorkflowRuntime = (id: string) => {
-  identity: Client['identity']
-  acquire(params: SessionOptions, signal?: AbortSignal): Promise<{ owner: Client; params: SessionOptions; release(): void }>
-}
-
 /** A Host session owns the composed client and every isolated backend client. */
-export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, compose?: SwarmComposeOptions, createBackend?: () => Client | Promise<Client>, beePromotion?: SwarmBeePromotionOptions, profileEntries?: readonly BeeProfileRegistration[], resolveWorkflowRuntime?: ResolveWorkflowRuntime): Promise<Client> {
+export async function createOwnedSwarmClient(backend: Client, modelCatalog?: SwarmModelCatalog, compose?: SwarmComposeOptions, createBackend?: () => Client | Promise<Client>, beePromotion?: SwarmBeePromotionOptions, profileEntries?: readonly BeeProfileRegistration[]): Promise<Client> {
   let swarm: HarnessAdapter | undefined
   let closing: Promise<void> | undefined
   let sink: SessionEventSink | undefined
   let activeTurnId: string | undefined
   const capture = clientInteractionCapture(backend)
-  const owned = new Map<Client, (() => void) | undefined>([[backend, undefined]])
+  const owned = new Set<Client>([backend])
   const releasing = new WeakMap<Client, Promise<void>>()
   const releaseOwner = (owner: Client) => {
     const pending = releasing.get(owner) ?? owner.dispose().then(() => {
-      owned.get(owner)?.()
       owned.delete(owner)
     })
     releasing.set(owner, pending)
@@ -81,8 +74,8 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
     return session
   }
   // Observe public session streams while leaving SDK execution and interaction settlement intact.
-  const openOwned = async (owner: Client, open: () => Promise<Session>, release?: () => void) => {
-    owned.set(owner, release)
+  const openOwned = async (owner: Client, open: () => Promise<Session>) => {
+    owned.add(owner)
     try {
       if (closing) throw new HarnessSdkError('SESSION_CLOSED')
       return observe(await open(), owner)
@@ -110,17 +103,6 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
     if (key === 'openSession') return openSession
     return Reflect.get(target, key, receiver)
   } })
-  const workflowBackend = resolveWorkflowRuntime && ((id: string): Client => {
-    if (id === backend.identity.runtimeConfigId) return borrowed
-    const runtime = resolveWorkflowRuntime(id)
-    const create: Client['sessions']['create'] = async (options, wait) => {
-      if (closing) throw new HarnessSdkError('SESSION_CLOSED')
-      const { owner, params, release } = await runtime.acquire(options, wait?.signal)
-      return openOwned(owner, () => owner.sessions.create(params, wait), release)
-    }
-    // The DSL route only opens fresh member sessions. Other operations stay on the owning Swarm client.
-    return { identity: runtime.identity, sessions: { create } } as Client
-  })
   const dispose = () => closing ??= (async () => {
     const errors: unknown[] = []
     try { await swarm?.dispose() } catch (cause) { errors.push(cause) }
@@ -131,7 +113,7 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
   })()
   try {
     if (capture && !createBackend) throw new Error('Captured Swarm sessions require an isolated backend factory')
-    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, compose: compose && workflowBackend ? { ...compose, workflowBackend } : compose, beePromotion, ...(profileEntries ? { profileEntries } : {}) })
+    swarm = createSwarmAdapter({ backend: borrowed, modelCatalog, compose, beePromotion, ...(profileEntries ? { profileEntries } : {}) })
     const client = await createClient({
       adapter: { ...swarm, dispose, openSession: async (params, target) => {
         sink = target
@@ -150,7 +132,7 @@ export async function createOwnedSwarmClient(backend: Client, modelCatalog?: Swa
       // The Host keeps the selected runtime identity; executionMode records composition.
       identity: backend.identity,
     })
-    return capture || workflowBackend ? await attachInteractionCapture(client, routedCapture) : client
+    return capture ? await attachInteractionCapture(client, routedCapture) : client
   } catch (cause) {
     try { await dispose() } catch (cleanup) { throw new AggregateError([cause, cleanup], 'Swarm initialization failed') }
     throw cause

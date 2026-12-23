@@ -26,7 +26,7 @@ export interface ComposeCoordinator {
 }
 type Message = { messageId: string; taskId: string; attemptId: string; beeId: string; message: string; delivery: 'currentTurn' | 'nextAssignment'; state: 'queued' | 'submitted' | 'rejected' | 'unknown'; reasonCode?: string; reservedBy?: string; revisionId?: string; targetTaskId?: string; targetAttemptId?: string; runId?: string }
 type Bee = { id: string; name: string; role: string; backend: MemberBackend; requestedModel?: string; selection: BeeExecutionSelection; profile?: BeeProfile; profileSource?: BeeProfileSource; sourceFile?: string; composeInstructions?: string; memberServer?: ManagementBridgeLease; session?: Session; sessionRevision?: string; fallback?: string; busy?: string; poisoned?: boolean; closing?: boolean; forked?: PromotedBee; promoted?: PromotedBee; lastCompleted?: { boundary: Boundary; open: Parameters<MemberBackend['client']['sessions']['create']>[0] }; review?: Promise<void>; pending?: Message[] }
-type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema; approvalMode?: SubmitOptions['approvalMode']; workflowNodeId?: string }
+type ComposeTaskMeta = { runId: string; runItemId: string; composeId: string; legacy: boolean; parentTaskId?: string; depth: number; outputSchema?: JsonSchema; approvalMode?: SubmitOptions['approvalMode'] }
 type Task = { id: string; attemptId: string; beeId: string; turnId: string; phase: TaskPhase; origin: Pick<Bee, 'profile' | 'profileSource' | 'sourceFile'>; execution: SwarmExecution; selection: Immutable<BeeExecutionSelection>; state: 'running' | TurnResult['status']; result?: TurnResult; error?: HarnessError; output?: ResultDescriptor; done: Promise<void>; assignment: SwarmAssignment; compose?: ComposeTaskMeta; pin?: Immutable<AssignmentRevisionPin>; snapshot?: Immutable<TaskSnapshot>; assessment?: Immutable<AssessmentSnapshot>; assessing?: Promise<unknown>; activeTurn?: Turn; messages: Message[]; messageTail: Promise<void> }
 
 const MEMBER_TOOLS_INSTRUCTIONS = 'The anureo-swarm-member MCP server offers compose_list, compose_run, compose_status and compose_send. Use these tools when your assignment calls for a registered Compose task. Its steps appear under your assignment. compose_send targets steps of runs you started.'
@@ -266,7 +266,7 @@ export class BeeManager {
   async closeComposeBee(beeId: string, completed = false): Promise<void> {
     const bee = this.bees.get(beeId)
     if (!bee || bee.busy || bee.closing) return
-    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !bee.profile && !bee.backend.workflowOnly && !this.closed) {
+    if (completed && this.promotion && bee.lastCompleted && !bee.poisoned && !bee.profile && !this.closed) {
       try {
         const record = await this.captureBee(bee)
         if (record) void this.promotion.complete(bee.backend, record).catch(cause => this.hooks.error('beePromotion', cause))
@@ -302,7 +302,7 @@ export class BeeManager {
   }
 
   private captureBee(bee: Bee): Promise<PromotedBee | undefined> {
-    if (bee.busy || bee.poisoned || bee.closing || bee.profile || bee.backend.workflowOnly) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
+    if (bee.busy || bee.poisoned || bee.closing || bee.profile) throw new HarnessSdkError('SWARM_BEE_UNAVAILABLE')
     bee.closing = true
     const pending = (async () => {
       try {
@@ -488,7 +488,7 @@ export class BeeManager {
     let profile = bee.profile
     let experiences: readonly string[] = []
     const started = Date.now()
-    const compose = task.compose && { composeId: task.compose.composeId, runId: task.compose.runId, runItemId: task.compose.runItemId, depth: task.compose.depth, ...(task.compose.workflowNodeId !== undefined ? { workflowNodeId: task.compose.workflowNodeId } : {}) }
+    const compose = task.compose && { composeId: task.compose.composeId, runId: task.compose.runId, runItemId: task.compose.runItemId, depth: task.compose.depth }
     const legacy = task.compose?.legacy ? { runId: task.compose.runId, depth: task.compose.depth } : undefined
     const composeExtensions = { ...(compose ? { compose } : {}), ...(legacy ? { workflow: legacy } : {}) }
     const item: SubagentItem = { id: task.id, type: 'subagent', subagentId: bee.id, name: bee.name, task: assignment.task, state: 'running', status: 'running', startedAt: new Date(started).toISOString(), ...(task.compose?.parentTaskId ? { parentItemId: task.compose.parentTaskId } : {}), extensions: { swarm: { kind: profile ? 'fixed' : 'temporary', attemptId: task.attemptId, ...profileDetails(bee), ...composeExtensions, execution: task.selection } } }
