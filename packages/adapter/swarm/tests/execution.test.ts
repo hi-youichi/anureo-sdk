@@ -12,17 +12,14 @@ function fixture() {
   const terminal = deferred<TurnResult>()
   const waiting = deferred<void>()
   let interrupts = 0
-  let terminalObserved = false
   const turn = new Turn({
     id: 'backend-turn',
     // These executions do not request an event relay.
     events: undefined!,
     result: terminal.promise,
-    get terminal() { return terminalObserved },
     async steer() {},
     async interrupt() {
       interrupts++
-      terminalObserved = true
       terminal.resolve({ status: 'interrupted', text: '', items: [] })
     },
   })
