@@ -18,7 +18,7 @@ import type { HarnessStore, SessionRecord } from "./store";
 import type { HxNativeTask, HxNativeTaskStopReceipt } from "./legacy-protocol";
 import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpCommand, HxNativeMcpReceipt, HxNativeMcpResourceResult } from "./legacy-protocol";
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
-import type { HxNativeBackgroundShellReceipt, HxNativeForegroundShell, HxNativeSessionUsage } from "./legacy-protocol";
+import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -34,6 +34,8 @@ export type HostConnection = import("./rpc").HostConnection<Principal>;
 export type RuntimeAuthStatus="unknown"|"required"|"ready";
 export interface RuntimeRegistration {
   readNativeUsage?:(client:Client,sessionId:string)=>Promise<HxNativeSessionUsage>;
+  readNativeCommands?:(client:Client,sessionId:string)=>Promise<HxNativeCommandCatalog>;
+  readNativeInfo?:(client:Client,sessionId:string)=>Promise<HxNativeSessionInfo>;
   nativeTerminals?:{
     list:(client:Client,sessionId:string)=>Promise<HxNativeTerminal[]>;
     foreground:(client:Client,sessionId:string)=>HxNativeForegroundShell[];
@@ -470,7 +472,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -528,13 +530,15 @@ export class HarnessHost {
     const record=await this.authorizedSession(connection,p,minimum);
     switch(method) {
       case "hx.session.get":return this.publicSession(record.id);
-      case "hx.session.nativeUsage":{
-        const live=this.requireLive(record.id),readUsage=live.registration.readNativeUsage;
-        if(!readUsage)throw new HostError("CAPABILITY_UNSUPPORTED");
-        const usage=await readUsage(live.client,record.id);
+      case "hx.session.nativeUsage":case "hx.session.nativeCommands":case "hx.session.nativeInfo":{
+        const live=this.requireLive(record.id);
+        const field=method==="hx.session.nativeCommands"?"catalog":method==="hx.session.nativeInfo"?"info":"usage";
+        const reader=field==="catalog"?live.registration.readNativeCommands:field==="info"?live.registration.readNativeInfo:live.registration.readNativeUsage;
+        if(!reader)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const data=await reader(live.client,record.id);
         await this.authorizedSession(connection,p,"viewer");
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
-        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,usage});
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
       }
       case "hx.subagents.list":{
         await this.discoverSubagents(record);

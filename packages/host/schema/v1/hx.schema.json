@@ -2872,6 +2872,264 @@
       },
       "additionalProperties": false
     },
+    "HxNativeCommand": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "argumentHint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "command",
+            "skill",
+            "workflow"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeCommandCatalog": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeCommand"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeCommandsResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "catalog": {
+          "$ref": "#/$defs/HxNativeCommandCatalog"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "catalog"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeContextCategory": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "label",
+        "tokens"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSessionContext": {
+      "type": "object",
+      "properties": {
+        "used": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "freeTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "systemPromptTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "toolDefinitionsCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "toolDefinitionsTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "compactionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "turnCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "toolCallCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "messageCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "messageTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "usagePct": {
+          "type": "number",
+          "minimum": 0
+        },
+        "autoCompactThresholdPercent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "usageCategories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeContextCategory"
+          }
+        }
+      },
+      "required": [
+        "used",
+        "total"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSessionInfo": {
+      "type": "object",
+      "properties": {
+        "agentName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelDisplayName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resolvedModelId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelFingerprint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apiBackend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "turnIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "heldPrompts": {
+          "type": "object",
+          "properties": {
+            "queued": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "received": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "queued",
+            "received"
+          ],
+          "additionalProperties": false
+        },
+        "context": {
+          "$ref": "#/$defs/HxNativeSessionContext"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HxNativeSessionInfoResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "info": {
+          "$ref": "#/$defs/HxNativeSessionInfo"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "info"
+      ],
+      "additionalProperties": false
+    },
     "HxNativeSessionUsageResult": {
       "type": "object",
       "required": [
@@ -5118,6 +5376,14 @@
     "hx.session.nativeUsage": [
       "HxSessionGetParams",
       "HxNativeSessionUsageResult"
+    ],
+    "hx.session.nativeCommands": [
+      "HxSessionGetParams",
+      "HxNativeCommandsResult"
+    ],
+    "hx.session.nativeInfo": [
+      "HxSessionGetParams",
+      "HxNativeSessionInfoResult"
     ],
     "hx.session.list": [
       "HxSessionListParams",

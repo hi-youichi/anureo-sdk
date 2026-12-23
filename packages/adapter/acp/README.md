@@ -152,6 +152,8 @@ Grok plan approvals use `presentation: 'planReview'` and provide the plan Markdo
 
 `adapter.readSessionUsage(session.id)` reads the attached Grok process's cumulative tokens, cache use, per-model totals, and reported cost. The Grok process owns the ledger and may reset it on resume. Costs use units of 1/10,000,000,000 USD and are omitted when Grok marks usage or cost incomplete. The adapter withdraws `x-anureo/grok-session-usage` if the runtime returns method not found.
 
+Use `adapter.readCommands(session.id)` for the attached Grok session's slash commands and advertised tools. Command descriptions, argument hints and origin are preserved. An `x-anureo/grok-commands` `catalog/changed` event means the client can pull a fresh list. Use `adapter.readSessionInfo(session.id)` for the current model, turn counters, held input counts and native context window breakdown.
+
 ## Google Antigravity
 
 Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from

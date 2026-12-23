@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.37] - 2026-12-24
+
+- Expose the live Grok Build slash command catalog and session context through the ACP adapter and Hx Host.
+
 ## [0.3.36] - 2026-12-24
 
 - Support Grok Build interjection, native queues, background tasks, subagents, MCP management, command terminals, session usage, and conversation maintenance in the ACP adapter and Hx Host.

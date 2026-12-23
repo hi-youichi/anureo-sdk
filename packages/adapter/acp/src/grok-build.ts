@@ -14,6 +14,7 @@ import { GROK_SUBAGENTS_EXTENSION, grokCancelReceipt, grokChildSnapshot, grokChi
 import { GROK_MCP_EXTENSION, GrokMcpRegistry, isGrokMcpNotification } from './grok-mcp';
 import { GROK_TERMINALS_EXTENSION, GrokTerminals, type GrokForegroundShell, type GrokShellBackgroundResult } from './grok-terminals';
 import { GROK_USAGE_EXTENSION, grokSessionUsage, type GrokSessionUsage } from './grok-usage';
+import { GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_SESSION_READERS, grokCommandCatalog, grokSessionInfo, type GrokCommandCatalog, type GrokSessionInfo } from './grok-session-details';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -94,6 +95,11 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
+    for (const { name, version } of GROK_SESSION_READERS) {
+      if (this.unavailableSessionReaders.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
     const interactions = [...new Set([...(this.capabilities.interactions ?? []), 'userInput' as const])];
     this.capabilities.interactions = interactions;
     result.capabilities.interactions = [...interactions];
@@ -118,6 +124,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   private mcpAvailable = true;
   private terminalsAvailable = true;
   private usageAvailable = true;
+  private readonly unavailableSessionReaders = new Set<string>();
   readonly nativeTerminals = new GrokTerminals((method, params) => this.call(method, params),
     (params, onLateReply) => this.createNativeTerminal(params, onLateReply), sessionId => {
       if (!this.terminalsAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
@@ -146,6 +153,14 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   override vendorPromptPending(session: AcpBackendSession): boolean { return this.eventsFor(session).hasPendingPrompt; }
 
   override async vendorPromptUpdate(session: AcpBackendSession, update: Record<string, unknown>, metadata: Record<string, unknown>): Promise<boolean> {
+    if (update.sessionUpdate === 'available_commands_update') {
+      if (!this.unavailableSessionReaders.has(GROK_COMMANDS_EXTENSION.name)) {
+        await session.sink.emit({ type: 'extension', payload: {
+          name: GROK_COMMANDS_EXTENSION.name, version: GROK_COMMANDS_EXTENSION.version, method: 'catalog/changed', data: {},
+        } });
+      }
+      return true;
+    }
     if (!session.hydrating) this.nativeTerminals.observeShell(session, session.interactionTurn, update);
     return this.eventsFor(session).promptUpdate(session, update, metadata);
   }
@@ -171,6 +186,32 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
         this.usageAvailable = false;
         this.capabilities.extensions = this.capabilities.extensions?.filter(extension => extension.name !== GROK_USAGE_EXTENSION.name);
         await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(GROK_USAGE_EXTENSION.name)));
+      }
+      throw error;
+    }
+  }
+
+  async readCommands(sessionId: string): Promise<GrokCommandCatalog> {
+    const session = this.liveSession(sessionId);
+    return grokCommandCatalog(await this.readSessionDetails(session, GROK_COMMANDS_EXTENSION));
+  }
+
+  async readSessionInfo(sessionId: string): Promise<GrokSessionInfo> {
+    const session = this.liveSession(sessionId);
+    return grokSessionInfo(await this.readSessionDetails(session, GROK_SESSION_INFO_EXTENSION), session.nativeId);
+  }
+
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_SESSION_READERS[number]): Promise<unknown> {
+    if (this.unavailableSessionReaders.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    try {
+      const reply = await this.call(extension.method, { sessionId: session.nativeId });
+      if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+      return reply;
+    } catch (error) {
+      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
+        this.unavailableSessionReaders.add(extension.name);
+        this.capabilities.extensions = this.capabilities.extensions?.filter(value => value.name !== extension.name);
+        await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(extension.name)));
       }
       throw error;
     }

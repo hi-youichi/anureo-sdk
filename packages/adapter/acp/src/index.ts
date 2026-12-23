@@ -10,6 +10,7 @@ export type { GrokMcpAuthStatus, GrokMcpCatalog, GrokMcpCommand, GrokMcpReceipt,
 export type { GrokTerminal, GrokTerminalStart, GrokTerminalOutput, GrokTerminalExit, GrokTerminalAction, GrokTerminalActionResult } from './grok-terminals';
 export type { GrokForegroundShell, GrokShellBackgroundResult } from './grok-terminals';
 export type { GrokSessionUsage, GrokUsageTotals } from './grok-usage';
+export type { GrokCommand, GrokCommandCatalog, GrokSessionInfo, GrokSessionContext } from './grok-session-details';
 export type {
   AcpAdapterOptions, AcpAuthenticateOptions, AcpChannel, AcpFileSystemPort, AcpPermissionContext,
   AcpPermissionDecision, AcpPermissionPolicy, AcpTerminalPort,
