@@ -25,7 +25,9 @@ const GROK_AUTH_HINT = 'Run `grok login` once, or set XAI_API_KEY (Cursor-based 
 const INTERJECT_EXTENSION = { name: 'x-anureo/session-interject', version: '1' } as const;
 const GROK_PROMPT_HISTORY_EXTENSION = { name: 'x-anureo/grok-prompt-history', version: '1', method: '_x.ai/prompt_history' } as const;
 const GROK_TITLE_EXTENSION = { name: 'x-anureo/grok-session-title', version: '1', method: '_x.ai/session/rename' } as const;
-const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION] as const;
+const GROK_RECAP_EXTENSION = { name: 'x-anureo/grok-recap', version: '1', method: '_x.ai/recap' } as const;
+const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestion', version: '1', method: '_x.ai/suggestPrompt' } as const;
+const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION] as const;
 
 /** Configure the Grok Build command, session metadata and approval policy alongside ACP's host ports and transport options. */
 export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' | 'args' | 'authenticate' | 'sessionMeta'> {
@@ -129,6 +131,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   private terminalsAvailable = true;
   private usageAvailable = true;
   private readonly unavailableLiveExtensions = new Set<string>();
+  private promptSuggestionGeneration = 0;
   readonly nativeTerminals = new GrokTerminals((method, params) => this.call(method, params),
     (params, onLateReply) => this.createNativeTerminal(params, onLateReply), sessionId => {
       if (!this.terminalsAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
@@ -247,8 +250,34 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     if (record(reply.result ?? reply).success !== true || !session.acceptsPeerTraffic) {
       throw new HarnessSdkError('GROK_SESSION_TITLE_UNCONFIRMED', 'Grok did not confirm the session title', false, true);
     }
-    await session.update({ sessionUpdate: 'session_info_update', title: cleanTitle }, {});
+    // When automatic titles are already active, Grok acknowledges a reset without changing its title.
+    if (cleanTitle !== null) await session.update({ sessionUpdate: 'session_info_update', title: cleanTitle }, {});
     return { title: cleanTitle };
+  }
+
+  async requestRecap(sessionId: string): Promise<{ status: 'queued' }> {
+    const session = this.liveSession(sessionId);
+    const reply = record(await this.readSessionDetails(session, GROK_RECAP_EXTENSION, { auto: false }));
+    const result = record(reply.result ?? reply);
+    if (result.disabled === true) {
+      await this.removeLiveExtension(GROK_RECAP_EXTENSION.name);
+      throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    }
+    if (result.ok !== true) throw new HarnessSdkError('GROK_RECAP_UNCONFIRMED', 'Grok did not acknowledge the recap', false, true);
+    return { status: 'queued' };
+  }
+
+  async suggestNextPrompt(sessionId: string, model?: string): Promise<{ suggestion: string | null }> {
+    const session = this.liveSession(sessionId);
+    const generation = ++this.promptSuggestionGeneration;
+    const reply = record(await this.readSessionDetails(session, GROK_PROMPT_SUGGESTION_EXTENSION, {
+      generation, ...(model ? { model } : {}),
+    }));
+    const { suggestion, generation: echoed } = record(reply.result ?? reply);
+    if (echoed !== generation || (suggestion !== null && typeof suggestion !== 'string')) {
+      throw new HarnessSdkError('GROK_SUGGEST_PROMPT_BAD_RESPONSE');
+    }
+    return { suggestion };
   }
 
   /** Change skill visibility by name in this Grok runtime's configuration. */
@@ -290,6 +319,10 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
 
   private async withdrawLiveExtension(name: string, error: unknown): Promise<void> {
     if (!(error instanceof HarnessSdkError) || error.details?.nativeCode !== -32601) return;
+    await this.removeLiveExtension(name);
+  }
+
+  private async removeLiveExtension(name: string): Promise<void> {
     this.unavailableLiveExtensions.add(name);
     this.capabilities.extensions = this.capabilities.extensions?.filter(value => value.name !== name);
     await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(name)));
@@ -320,6 +353,15 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   protected override async vendorNotification(session: AcpBackendSession, method: string, params: Record<string, unknown>): Promise<boolean> {
     if (await this.vendorGlobalNotification(session, method)) return true;
     const update = record(params.update);
+    if (method === '_x.ai/session_notification' && update.sessionUpdate === 'session_recap') {
+      if (!session.hydrating && typeof update.summary === 'string' && update.summary.trim()) {
+        await session.sink.emit({ type: 'extension', payload: {
+          name: GROK_RECAP_EXTENSION.name, version: GROK_RECAP_EXTENSION.version, method: 'recap/completed',
+          data: { summary: update.summary, auto: update.auto === true },
+        } }, {});
+      }
+      return true;
+    }
     if (method === '_x.ai/session_notification' && (update.sessionUpdate === 'subagent_spawned' || update.sessionUpdate === 'subagent_finished')) {
       const children = this.childrenOf(session);
       const child = grokChildUpdate(update, session.nativeId, children.get(String(update.child_session_id)));

@@ -1,6 +1,6 @@
 {
   "name": "@anureo/host",
-  "version": "0.3.39",
+  "version": "0.3.40",
   "description": "Persistent agent sessions and WebSocket access for the Anureo SDK",
   "license": "Apache-2.0",
   "repository": {

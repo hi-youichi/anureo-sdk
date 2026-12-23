@@ -3063,6 +3063,61 @@
       ],
       "additionalProperties": false
     },
+    "HxNativeRecapStartResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "queued"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeSuggestPromptResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "suggestion": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "suggestion"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "HxNativePromptHistoryResult": {
       "type": "object",
       "properties": {
@@ -5673,6 +5728,14 @@
     "hx.nativeWorkflows.list": [
       "HxSessionGetParams",
       "HxNativeWorkflowsListResult"
+    ],
+    "hx.session.nativeRecap.start": [
+      "HxSessionOpenParams",
+      "HxNativeRecapStartResult"
+    ],
+    "hx.session.nativeSuggestPrompt": [
+      "HxSessionOpenParams",
+      "HxNativeSuggestPromptResult"
     ],
     "hx.session.nativePromptHistory": [
       "HxSessionGetParams",

@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.40] - 2026-12-24
+
+- Request Grok Build recaps and next-prompt suggestions. Use the native transition when restoring automatic titles.
+
 ## [0.3.39] - 2026-12-24
 
 - Read scoped Grok Build prompt history and support native session renaming and automatic title restoration.

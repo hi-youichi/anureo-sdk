@@ -39,6 +39,8 @@ export interface RuntimeRegistration {
   readNativeInfo?:(client:Client,sessionId:string)=>Promise<HxNativeSessionInfo>;
   readNativePromptHistory?:(client:Client,sessionId:string)=>Promise<string[]>;
   setNativeTitle?:(client:Client,sessionId:string,title:string|null)=>Promise<{title:string|null}>;
+  requestNativeRecap?:(client:Client,sessionId:string)=>Promise<{status:"queued"}>;
+  suggestNativePrompt?:(client:Client,sessionId:string)=>Promise<{suggestion:string|null}>;
   nativeSkills?:{
     list:(client:Client,sessionId:string,refresh:boolean)=>Promise<HxNativeSkill[]>;
     setEnabled:(client:Client,sessionId:string,name:string,enabled:boolean)=>Promise<HxNativeSkill[]>;
@@ -152,10 +154,11 @@ const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"
 const subagentWrites=new Set<HxMethod>(["hx.subagents.cancel","hx.subagents.message"]);
 const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeSkills.setEnabled"]);
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...nativeAssistanceWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
-const revisionRequired=new Set([...metadataWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
+const revisionRequired=new Set([...metadataWrites,...nativeAssistanceWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
 const str=(p:Values,key:string)=>{const v=p[key];if(typeof v!=="string"||!v)throw new HostError("INVALID_PARAMS");return v;};
 const optionalStr=(p:Values,key:string)=>typeof p[key]==="string"?p[key] as string:undefined;
 
@@ -393,7 +396,7 @@ export class HarnessHost {
     const privacy=this.redactor(id);
     if(method==="hx.session.config.set")return privacy.state(result as unknown as Parameters<SecretRedactor["state"]>[0]) as unknown as JsonValue;
     if(method.startsWith("hx.goal."))return privacy.goal(result as unknown as Parameters<SecretRedactor["goal"]>[0]) as unknown as JsonValue;
-    if(method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method))return privacy.json(result);
+    if(method==="hx.nativeQueue.command"||method==="hx.nativeTasks.stop"||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method)||nativeAssistanceWrites.has(method))return privacy.json(result);
     if(result&&typeof result==="object"&&!Array.isArray(result)&&result.config&&typeof result.config==="object")return {...result,config:privacy.json(result.config)};
     return result;
   }
@@ -480,7 +483,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -786,7 +789,7 @@ export class HarnessHost {
       const controlWrite=!!current&&(["hx.queue.run","hx.queue.steer","hx.nativeQueue.command","hx.nativeTasks.stop"].includes(method)||subagentWrites.has(method)||nativeConfigWrites.has(method)||nativeTerminalWrites.has(method));
       if(controlWrite&&(this.controlBusy.has(target)||this.bindingBusy.has(target)))throw new HostError("SESSION_BUSY");
       const livePermissionChange=method==="hx.session.config.set"&&!!p.patch&&typeof p.patch==="object"&&!Array.isArray(p.patch)&&Object.keys(p.patch as Values).length===1&&typeof (p.patch as Values).permissionMode==="string";
-      const exclusive=!!current&&(metadataWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
+      const exclusive=!!current&&(metadataWrites.has(method)||nativeAssistanceWrites.has(method)||["hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"].includes(method));
       // Codex updates its existing Goal independently of the active turn.
       const mayEditLiveGoal=method==="hx.goal.set"&&current?.adapterId==="codex"&&current.goal?.status==="active";
       const mayResumeLiveGoal=method==="hx.goal.resume"&&current?.adapterId==="codex"&&!!current.goal?.goal;
@@ -837,7 +840,7 @@ export class HarnessHost {
         if(error.details)error.details=this.redactor(sessionId).json(error.details) as JsonObject;
         if(this.hasSession(sessionId)){
           const s=this.store.session(sessionId);
-          if(error.outcomeUnknown&&method!=="hx.nativeQueue.command"&&method!=="hx.nativeTasks.stop"&&!subagentWrites.has(method)&&!nativeConfigWrites.has(method)&&!nativeTerminalWrites.has(method))s.status="recoveryRequired";
+          if(error.outcomeUnknown&&method!=="hx.nativeQueue.command"&&method!=="hx.nativeTasks.stop"&&!subagentWrites.has(method)&&!nativeConfigWrites.has(method)&&!nativeTerminalWrites.has(method)&&!nativeAssistanceWrites.has(method))s.status="recoveryRequired";
           else if(turnId&&s.activeTurnId===turnId&&["hx.turn.start","hx.review.start"].includes(method)){delete s.activeTurnId;s.status="ready";}
           this.store.saveSession(s);
           if(!error.outcomeUnknown&&["hx.interaction.respond","hx.interaction.cancel"].includes(method)){const item=this.store.interaction(sessionId,str(p,"interactionId"));if(item.state==="responding")this.store.saveInteraction(sessionId,{...item,state:"pending"});}
@@ -1135,6 +1138,11 @@ export class HarnessHost {
         const rename=live.registration.setNativeTitle;
         if(!rename)throw new HostError("CAPABILITY_UNSUPPORTED");
         return rename(live.client,id,p.title as string|null);
+      }
+      case "hx.session.nativeRecap.start":case "hx.session.nativeSuggestPrompt":{
+        const generate=method==="hx.session.nativeRecap.start"?live.registration.requestNativeRecap:live.registration.suggestNativePrompt;
+        if(!generate)throw new HostError("CAPABILITY_UNSUPPORTED");
+        return generate(live.client,id);
       }
       case "hx.session.config.set": {
         await this.validateConfig(principal,current,{...current.config,...p.patch as JsonObject});

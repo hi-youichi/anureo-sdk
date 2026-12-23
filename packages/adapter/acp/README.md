@@ -158,6 +158,8 @@ Use `adapter.readCommands(session.id)` for the attached Grok session's slash com
 
 `adapter.readPromptHistory(session.id)` returns recent prompts confirmed against the attached session's visible replay. Use `adapter.setSessionTitle(session.id, title)` to set a manual title and pass `null` to restore automatic titles.
 
+`adapter.requestRecap(session.id)` queues a native recap. Listen for the `x-anureo/grok-recap` extension event with method `recap/completed` to receive the summary. `adapter.suggestNextPrompt(session.id)` requests an optional next-prompt suggestion from Grok.
+
 ## Google Antigravity
 
 Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from
