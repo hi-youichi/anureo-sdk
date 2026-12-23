@@ -11,6 +11,7 @@ export type { GrokTerminal, GrokTerminalStart, GrokTerminalOutput, GrokTerminalE
 export type { GrokForegroundShell, GrokShellBackgroundResult } from './grok-terminals';
 export type { GrokSessionUsage, GrokUsageTotals } from './grok-usage';
 export type { GrokCommand, GrokCommandCatalog, GrokSessionInfo, GrokSessionContext } from './grok-session-details';
+export type { GrokSkillDescriptor, GrokWorkflowDescriptor } from './grok-extensions-catalog';
 export type {
   AcpAdapterOptions, AcpAuthenticateOptions, AcpChannel, AcpFileSystemPort, AcpPermissionContext,
   AcpPermissionDecision, AcpPermissionPolicy, AcpTerminalPort,

@@ -2872,6 +2872,197 @@
       },
       "additionalProperties": false
     },
+    "HxNativeSkill": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argumentHint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "userInvocable": {
+          "type": "boolean"
+        },
+        "modelInvocable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "scope",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSkillsListParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "refresh": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSkillsListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeSkill"
+          }
+        },
+        "canManage": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "skills",
+        "canManage"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSkillSetEnabledParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeSkillSetEnabledResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "enabled"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "HxNativeWorkflow": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenToUse": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkflowsListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "workflows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeWorkflow"
+          }
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "workflows"
+      ],
+      "additionalProperties": false
+    },
     "HxNativeCommand": {
       "type": "object",
       "properties": {
@@ -5376,6 +5567,18 @@
     "hx.session.nativeUsage": [
       "HxSessionGetParams",
       "HxNativeSessionUsageResult"
+    ],
+    "hx.nativeSkills.list": [
+      "HxNativeSkillsListParams",
+      "HxNativeSkillsListResult"
+    ],
+    "hx.nativeSkills.setEnabled": [
+      "HxNativeSkillSetEnabledParams",
+      "HxNativeSkillSetEnabledResult"
+    ],
+    "hx.nativeWorkflows.list": [
+      "HxSessionGetParams",
+      "HxNativeWorkflowsListResult"
     ],
     "hx.session.nativeCommands": [
       "HxSessionGetParams",

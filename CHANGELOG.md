@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.38] - 2026-12-24
+
+- Read Grok Build skill and workflow catalogs and manage the runtime skill state through the Hx Host.
+
 ## [0.3.37] - 2026-12-24
 
 - Expose the live Grok Build slash command catalog and session context through the ACP adapter and Hx Host.

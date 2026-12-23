@@ -15,6 +15,7 @@ import { GROK_MCP_EXTENSION, GrokMcpRegistry, isGrokMcpNotification } from './gr
 import { GROK_TERMINALS_EXTENSION, GrokTerminals, type GrokForegroundShell, type GrokShellBackgroundResult } from './grok-terminals';
 import { GROK_USAGE_EXTENSION, grokSessionUsage, type GrokSessionUsage } from './grok-usage';
 import { GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_SESSION_READERS, grokCommandCatalog, grokSessionInfo, type GrokCommandCatalog, type GrokSessionInfo } from './grok-session-details';
+import { GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, grokSkills, grokWorkflows, type GrokSkillDescriptor, type GrokWorkflowDescriptor } from './grok-extensions-catalog';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -22,6 +23,7 @@ import type { AcpAdapterOptions } from './options';
 const GROK_NON_INTERACTIVE_AUTH = ['xai.api_key', 'cached_token'] as const;
 const GROK_AUTH_HINT = 'Run `grok login` once, or set XAI_API_KEY (Cursor-based builds: CURSOR_API_KEY). Interactive sign-in methods such as grok.com are never used.';
 const INTERJECT_EXTENSION = { name: 'x-anureo/session-interject', version: '1' } as const;
+const GROK_LIVE_READERS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION] as const;
 
 /** Configure the Grok Build command, session metadata and approval policy alongside ACP's host ports and transport options. */
 export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' | 'args' | 'authenticate' | 'sessionMeta'> {
@@ -95,7 +97,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
-    for (const { name, version } of GROK_SESSION_READERS) {
+    for (const { name, version } of GROK_LIVE_READERS) {
       if (this.unavailableSessionReaders.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
@@ -201,10 +203,45 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return grokSessionInfo(await this.readSessionDetails(session, GROK_SESSION_INFO_EXTENSION), session.nativeId);
   }
 
-  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_SESSION_READERS[number]): Promise<unknown> {
+  async listSkills(sessionId: string, refresh = false): Promise<GrokSkillDescriptor[]> {
+    const session = this.liveSession(sessionId);
+    return grokSkills(await this.readSessionDetails(session, GROK_SKILLS_EXTENSION, { cwd: session.cwd, refresh }));
+  }
+
+  async listWorkflows(sessionId: string): Promise<GrokWorkflowDescriptor[]> {
+    const session = this.liveSession(sessionId);
+    return grokWorkflows(await this.readSessionDetails(session, GROK_WORKFLOWS_EXTENSION));
+  }
+
+  /** Change skill visibility by name in this Grok runtime's configuration. */
+  async setSkillEnabled(sessionId: string, name: string, enabled: boolean): Promise<GrokSkillDescriptor[]> {
+    const session = this.liveSession(sessionId);
+    const before = await this.listSkills(sessionId, true);
+    const current = before.filter(skill => skill.name === name);
+    if (!current.length) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (current.every(skill => skill.enabled === enabled)) return before;
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    const reply = await this.call('_x.ai/skills/toggle', { sessionId: session.nativeId, cwd: session.cwd, name, enabled });
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED', 'The Grok session closed during skill configuration', false, true);
+    let after: GrokSkillDescriptor[];
+    try { after = grokSkills(reply); }
+    catch {
+      throw new HarnessSdkError('GROK_SKILL_STATE_UNCONFIRMED', 'Grok returned an invalid skill catalog after configuration', false, true);
+    }
+    const updated = after.filter(skill => skill.name === name);
+    if (!updated.length || updated.some(skill => skill.enabled !== enabled)) {
+      throw new HarnessSdkError('GROK_SKILL_STATE_UNCONFIRMED', 'Grok did not confirm the requested skill state', false, true);
+    }
+    await session.sink.emit({ type: 'extension', payload: {
+      name: GROK_COMMANDS_EXTENSION.name, version: GROK_COMMANDS_EXTENSION.version, method: 'catalog/changed', data: {},
+    } }, {});
+    return after;
+  }
+
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_READERS[number], options?: { cwd: string; refresh: boolean }): Promise<unknown> {
     if (this.unavailableSessionReaders.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     try {
-      const reply = await this.call(extension.method, { sessionId: session.nativeId });
+      const reply = await this.call(extension.method, { ...options, sessionId: session.nativeId });
       if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
       return reply;
     } catch (error) {

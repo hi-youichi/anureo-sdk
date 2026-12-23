@@ -154,6 +154,8 @@ Grok plan approvals use `presentation: 'planReview'` and provide the plan Markdo
 
 Use `adapter.readCommands(session.id)` for the attached Grok session's slash commands and advertised tools. Command descriptions, argument hints and origin are preserved. An `x-anureo/grok-commands` `catalog/changed` event means the client can pull a fresh list. Use `adapter.readSessionInfo(session.id)` for the current model, turn counters, held input counts and native context window breakdown.
 
+`adapter.listSkills(session.id, refresh)` and `adapter.listWorkflows(session.id)` read the catalogs available to the attached session. `adapter.setSkillEnabled(session.id, name, enabled)` updates the configuration shared by sessions that use the same Grok home, then checks the returned skill state. The Hx Host restricts skill administration to runtime administrators.
+
 ## Google Antigravity
 
 Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from
