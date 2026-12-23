@@ -120,11 +120,14 @@ async function restoreOriginals(root: string, entries: Replacement[]): Promise<R
 
 async function checkOriginal(root: string, file: string, expected: TreeState['fingerprint'] | undefined): Promise<void> {
   const path = resolve(root, file)
-  const canonical = await realpath(path).catch((cause: NodeJS.ErrnoException) => {
+  // The installed file is a hard link to the staged replacement. Resolve its parent
+  // and let fileState's lstat reject a symlink at the leaf.
+  const parent = dirname(path)
+  const canonical = await realpath(parent).catch((cause: NodeJS.ErrnoException) => {
     if (cause.code === 'ENOENT' || cause.code === 'ENOTDIR' || cause.code === 'ELOOP') return null
     throw cause
   })
-  const current = canonical === path ? await fileState(root, file) : null
+  const current = canonical === parent ? await fileState(root, file) : null
   if (!current?.regular || current.fingerprint !== expected) throw sourceConflict(file)
 }
 

@@ -415,14 +415,24 @@ test.each([false, true])('a failed installation restores originals or reports re
   const before = await readFile(a)
   const link = fs.link
   const rename = fs.rename
+  const canonicalPath = fs.realpath
   let recoveryPath: string | undefined
+  let linkedFrom: string | undefined
   const install = spyOn(fs, 'link').mockImplementation(async (from, to) => {
     if (to === b && basename(String(from)) === 'staged') {
       expect(await readFile(a, 'utf8')).toBe(fixed)
       throw Object.assign(new Error('Disk full during installation'), { code: 'ENOSPC' })
     }
     await link(from, to)
+    if (to === a && basename(String(from)) === 'staged') linkedFrom = String(from)
   })
+  // Model a hard-linked file resolving to its staging name.
+  const resolvePath = spyOn(fs, 'realpath').mockImplementation(new Proxy(canonicalPath, {
+    apply(target, receiver, args) {
+      if (args[0] === a && linkedFrom) args[0] = linkedFrom
+      return Reflect.apply(target, receiver, args)
+    },
+  }))
   const restore = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
     if (failRollback && to === a) {
       recoveryPath = String(from)
@@ -450,6 +460,7 @@ test.each([false, true])('a failed installation restores originals or reports re
     }
   } finally {
     install.mockRestore()
+    resolvePath.mockRestore()
     restore.mockRestore()
   }
 })
