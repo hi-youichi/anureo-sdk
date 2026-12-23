@@ -7,7 +7,7 @@ import { AcpAdapter, type AcpBackendSession } from './adapter';
 import { GROK_QUEUE_EVENTS, GrokSessionEvents, type GrokQueueCommand, type GrokQueueCommandResult, type GrokQueueSnapshot } from './grok-events';
 import { DEFAULT_STDERR_TAIL_LINES } from './diagnostics';
 import { GROK_PLAN_REVIEW_EXTENSION, grokPlanApproval, grokUserQuestion } from './grok-interactions';
-import { grokPromptIdentity, grokPrompts, grokReplay, readGrokHistory, verifyGrokPrefix } from './grok-history';
+import { grokPromptIdentity, grokPrompts, grokReplay, readGrokHistory, verifyGrokPrefix, verifyGrokPromptHistory } from './grok-history';
 import { record } from './mapping';
 import { GROK_TASKS_EXTENSION, GrokTaskState, grokTaskList, grokTaskStopReceipt, type GrokBackgroundTask, type GrokBackgroundTaskStopReceipt } from './grok-tasks';
 import { GROK_SUBAGENTS_EXTENSION, grokCancelReceipt, grokChildSnapshot, grokChildUpdate, grokMessageReceipt, grokRunningChildren, publicGrokChild, type GrokChild, type GrokSubagent, type GrokSubagentCancelReceipt, type GrokSubagentMessageReceipt } from './grok-subagents';
@@ -23,7 +23,9 @@ import type { AcpAdapterOptions } from './options';
 const GROK_NON_INTERACTIVE_AUTH = ['xai.api_key', 'cached_token'] as const;
 const GROK_AUTH_HINT = 'Run `grok login` once, or set XAI_API_KEY (Cursor-based builds: CURSOR_API_KEY). Interactive sign-in methods such as grok.com are never used.';
 const INTERJECT_EXTENSION = { name: 'x-anureo/session-interject', version: '1' } as const;
-const GROK_LIVE_READERS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION] as const;
+const GROK_PROMPT_HISTORY_EXTENSION = { name: 'x-anureo/grok-prompt-history', version: '1', method: '_x.ai/prompt_history' } as const;
+const GROK_TITLE_EXTENSION = { name: 'x-anureo/grok-session-title', version: '1', method: '_x.ai/session/rename' } as const;
+const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION] as const;
 
 /** Configure the Grok Build command, session metadata and approval policy alongside ACP's host ports and transport options. */
 export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' | 'args' | 'authenticate' | 'sessionMeta'> {
@@ -97,8 +99,8 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
-    for (const { name, version } of GROK_LIVE_READERS) {
-      if (this.unavailableSessionReaders.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
+    for (const { name, version } of GROK_LIVE_EXTENSIONS) {
+      if (this.unavailableLiveExtensions.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
@@ -126,7 +128,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   private mcpAvailable = true;
   private terminalsAvailable = true;
   private usageAvailable = true;
-  private readonly unavailableSessionReaders = new Set<string>();
+  private readonly unavailableLiveExtensions = new Set<string>();
   readonly nativeTerminals = new GrokTerminals((method, params) => this.call(method, params),
     (params, onLateReply) => this.createNativeTerminal(params, onLateReply), sessionId => {
       if (!this.terminalsAvailable) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
@@ -156,7 +158,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
 
   override async vendorPromptUpdate(session: AcpBackendSession, update: Record<string, unknown>, metadata: Record<string, unknown>): Promise<boolean> {
     if (update.sessionUpdate === 'available_commands_update') {
-      if (!this.unavailableSessionReaders.has(GROK_COMMANDS_EXTENSION.name)) {
+      if (!this.unavailableLiveExtensions.has(GROK_COMMANDS_EXTENSION.name)) {
         await session.sink.emit({ type: 'extension', payload: {
           name: GROK_COMMANDS_EXTENSION.name, version: GROK_COMMANDS_EXTENSION.version, method: 'catalog/changed', data: {},
         } });
@@ -213,6 +215,42 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return grokWorkflows(await this.readSessionDetails(session, GROK_WORKFLOWS_EXTENSION));
   }
 
+  async readPromptHistory(sessionId: string): Promise<string[]> {
+    const session = this.liveSession(sessionId);
+    const scope = { cwd: session.cwd, sessionId: session.nativeId };
+    const reply = record(await this.readSessionDetails(session, GROK_PROMPT_HISTORY_EXTENSION, {
+      cwd: scope.cwd, filter_session_id: scope.sessionId,
+    }));
+    const prompts = record(reply.result ?? reply).prompts;
+    if (!Array.isArray(prompts) || prompts.some(value => typeof value !== 'string')) {
+      throw new HarnessSdkError('GROK_PROMPT_HISTORY_BAD_RESPONSE');
+    }
+    const history = await verifyGrokPromptHistory(this.call.bind(this), scope, prompts);
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    return history;
+  }
+
+  async setSessionTitle(sessionId: string, title: string | null): Promise<{ title: string | null }> {
+    const session = this.liveSession(sessionId);
+    if (this.unavailableLiveExtensions.has(GROK_TITLE_EXTENSION.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const cleanTitle = title === null ? null : title.trim();
+    if (cleanTitle !== null && (!cleanTitle || [...cleanTitle].length > 100 || /[\p{Cc}\p{Cs}]/u.test(cleanTitle))) {
+      throw new HarnessSdkError('INVALID_PARAMS', 'The title must contain 1–100 characters on one line');
+    }
+    const params = { sessionId: session.nativeId, cwd: session.cwd, ...(cleanTitle === null ? { resetToAuto: true } : { title: cleanTitle }) };
+    let reply: Record<string, unknown>;
+    try { reply = record(await this.call(GROK_TITLE_EXTENSION.method, params)); }
+    catch (error) {
+      await this.withdrawLiveExtension(GROK_TITLE_EXTENSION.name, error);
+      throw error;
+    }
+    if (record(reply.result ?? reply).success !== true || !session.acceptsPeerTraffic) {
+      throw new HarnessSdkError('GROK_SESSION_TITLE_UNCONFIRMED', 'Grok did not confirm the session title', false, true);
+    }
+    await session.update({ sessionUpdate: 'session_info_update', title: cleanTitle }, {});
+    return { title: cleanTitle };
+  }
+
   /** Change skill visibility by name in this Grok runtime's configuration. */
   async setSkillEnabled(sessionId: string, name: string, enabled: boolean): Promise<GrokSkillDescriptor[]> {
     const session = this.liveSession(sessionId);
@@ -238,20 +276,23 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return after;
   }
 
-  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_READERS[number], options?: { cwd: string; refresh: boolean }): Promise<unknown> {
-    if (this.unavailableSessionReaders.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
+    if (this.unavailableLiveExtensions.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     try {
       const reply = await this.call(extension.method, { ...options, sessionId: session.nativeId });
       if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
       return reply;
     } catch (error) {
-      if (error instanceof HarnessSdkError && error.details?.nativeCode === -32601) {
-        this.unavailableSessionReaders.add(extension.name);
-        this.capabilities.extensions = this.capabilities.extensions?.filter(value => value.name !== extension.name);
-        await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(extension.name)));
-      }
+      await this.withdrawLiveExtension(extension.name, error);
       throw error;
     }
+  }
+
+  private async withdrawLiveExtension(name: string, error: unknown): Promise<void> {
+    if (!(error instanceof HarnessSdkError) || error.details?.nativeCode !== -32601) return;
+    this.unavailableLiveExtensions.add(name);
+    this.capabilities.extensions = this.capabilities.extensions?.filter(value => value.name !== name);
+    await Promise.allSettled([...this.sessions.values()].map(value => value.withdrawCapabilityExtension(name)));
   }
 
   protected override ignoreUnattachedNotification(nativeId: string, method: string): boolean {

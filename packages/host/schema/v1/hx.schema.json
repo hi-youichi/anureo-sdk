@@ -3063,6 +3063,100 @@
       ],
       "additionalProperties": false
     },
+    "HxNativePromptHistoryResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "prompts"
+      ],
+      "additionalProperties": false
+    },
+    "HxSessionRenameParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "idempotencyKey",
+        "expectedRevision",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "HxSessionRenameResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "HxNativeCommand": {
       "type": "object",
       "properties": {
@@ -5579,6 +5673,14 @@
     "hx.nativeWorkflows.list": [
       "HxSessionGetParams",
       "HxNativeWorkflowsListResult"
+    ],
+    "hx.session.nativePromptHistory": [
+      "HxSessionGetParams",
+      "HxNativePromptHistoryResult"
+    ],
+    "hx.session.rename": [
+      "HxSessionRenameParams",
+      "HxSessionRenameResult"
     ],
     "hx.session.nativeCommands": [
       "HxSessionGetParams",

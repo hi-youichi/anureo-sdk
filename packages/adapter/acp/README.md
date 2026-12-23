@@ -156,6 +156,8 @@ Use `adapter.readCommands(session.id)` for the attached Grok session's slash com
 
 `adapter.listSkills(session.id, refresh)` and `adapter.listWorkflows(session.id)` read the catalogs available to the attached session. `adapter.setSkillEnabled(session.id, name, enabled)` updates the configuration shared by sessions that use the same Grok home, then checks the returned skill state. The Hx Host restricts skill administration to runtime administrators.
 
+`adapter.readPromptHistory(session.id)` returns recent prompts confirmed against the attached session's visible replay. Use `adapter.setSessionTitle(session.id, title)` to set a manual title and pass `null` to restore automatic titles.
+
 ## Google Antigravity
 
 Sign in with `agy` on the host first. Use `createAntigravityAcpAdapter({ cwd })` from

@@ -37,6 +37,8 @@ export interface RuntimeRegistration {
   readNativeUsage?:(client:Client,sessionId:string)=>Promise<HxNativeSessionUsage>;
   readNativeCommands?:(client:Client,sessionId:string)=>Promise<HxNativeCommandCatalog>;
   readNativeInfo?:(client:Client,sessionId:string)=>Promise<HxNativeSessionInfo>;
+  readNativePromptHistory?:(client:Client,sessionId:string)=>Promise<string[]>;
+  setNativeTitle?:(client:Client,sessionId:string,title:string|null)=>Promise<{title:string|null}>;
   nativeSkills?:{
     list:(client:Client,sessionId:string,refresh:boolean)=>Promise<HxNativeSkill[]>;
     setEnabled:(client:Client,sessionId:string,name:string,enabled:boolean)=>Promise<HxNativeSkill[]>;
@@ -150,9 +152,9 @@ const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"
 const subagentWrites=new Set<HxMethod>(["hx.subagents.cancel","hx.subagents.message"]);
 const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeSkills.setEnabled"]);
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
-const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard","hx.nativeQueue.command","hx.nativeTasks.stop",...subagentWrites,...nativeConfigWrites,...nativeTerminalWrites,...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
 const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
-const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
+const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.rename","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
 const str=(p:Values,key:string)=>{const v=p[key];if(typeof v!=="string"||!v)throw new HostError("INVALID_PARAMS");return v;};
 const optionalStr=(p:Values,key:string)=>typeof p[key]==="string"?p[key] as string:undefined;
@@ -478,7 +480,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-workflows-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -536,6 +538,14 @@ export class HarnessHost {
     const record=await this.authorizedSession(connection,p,minimum);
     switch(method) {
       case "hx.session.get":return this.publicSession(record.id);
+      case "hx.session.nativePromptHistory":{
+        const live=this.requireLive(record.id),read=live.registration.readNativePromptHistory;
+        if(!read)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const prompts=await read(live.client,record.id);
+        await this.authorizedSession(connection,p,"viewer");
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,prompts});
+      }
       case "hx.session.nativeUsage":case "hx.session.nativeCommands":case "hx.session.nativeInfo":{
         const live=this.requireLive(record.id);
         const field=method==="hx.session.nativeCommands"?"catalog":method==="hx.session.nativeInfo"?"info":"usage";
@@ -1121,6 +1131,11 @@ export class HarnessHost {
       if(event)this.publish(event);
     }
     switch(method) {
+      case "hx.session.rename":{
+        const rename=live.registration.setNativeTitle;
+        if(!rename)throw new HostError("CAPABILITY_UNSUPPORTED");
+        return rename(live.client,id,p.title as string|null);
+      }
       case "hx.session.config.set": {
         await this.validateConfig(principal,current,{...current.config,...p.patch as JsonObject});
         const state=await live.session.request("session/config/set",{...common,patch:p.patch as JsonObject});

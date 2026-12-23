@@ -16,7 +16,7 @@ export function grokPromptIdentity(update: Record<string, unknown>, includeHidde
 }
 
 /** Read replay pages from a fixed revision. A concurrent replay change invalidates all offsets. */
-export async function* grokReplay(call: Call, scope: GrokReplayScope, onSnapshot?: (token: string) => void, method = 'session/update'): AsyncGenerator<Record<string, unknown>> {
+export async function* grokReplay(call: Call, scope: GrokReplayScope, onSnapshot?: (token: string) => void, method = 'session/update', requireSessionId = false): AsyncGenerator<Record<string, unknown>> {
   let offset = 0;
   let expectedTotal: number | undefined;
   let expectedLast: string | undefined;
@@ -38,7 +38,7 @@ export async function* grokReplay(call: Call, scope: GrokReplayScope, onSnapshot
       const frame = record(value);
       if (frame.method === method) {
         const params = record(frame.params);
-        if (params.sessionId === scope.sessionId || (method === 'session/update' && params.sessionId === undefined)) yield record(params.update);
+        if (params.sessionId === scope.sessionId || (!requireSessionId && method === 'session/update' && params.sessionId === undefined)) yield record(params.update);
       }
     }
     offset += updates.length;
@@ -57,6 +57,32 @@ export async function grokPrompts(call: Call, scope: GrokReplayScope): Promise<G
     prompts.set(prompt.messageId, prompt);
   }
   return [...prompts.values()];
+}
+
+/** Some Grok versions ignore misspelled history filters and return all prompts for the cwd. */
+export async function verifyGrokPromptHistory(call: Call, scope: GrokReplayScope, history: readonly string[]): Promise<string[]> {
+  if (!history.length) return [];
+  const fragments = new Map<string, string[]>();
+  for await (const update of grokReplay(call, scope, undefined, 'session/update', true)) {
+    const identity = grokPromptIdentity(update);
+    const content = record(update.content);
+    if (!identity || content.type !== 'text' || typeof content.text !== 'string') continue;
+    const parts = fragments.get(identity.messageId) ?? [];
+    parts.push(content.text);
+    fragments.set(identity.messageId, parts);
+  }
+  const counts = new Map<string, number>();
+  for (const parts of fragments.values()) {
+    const text = parts.join('').trim();
+    if (text) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return history.filter(prompt => {
+    const text = prompt.trim();
+    const count = counts.get(text) ?? 0;
+    if (!count) return false;
+    counts.set(text, count - 1);
+    return true;
+  });
 }
 
 /** Check identity and order in the fork or rewound session. */
