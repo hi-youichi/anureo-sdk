@@ -10,6 +10,7 @@ export type { GrokMcpAuthStatus, GrokMcpCatalog, GrokMcpCommand, GrokMcpReceipt,
 export type { GrokTerminal, GrokTerminalStart, GrokTerminalOutput, GrokTerminalExit, GrokTerminalAction, GrokTerminalActionResult } from './grok-terminals';
 export type { GrokForegroundShell, GrokShellBackgroundResult } from './grok-terminals';
 export type { GrokSessionUsage, GrokUsageTotals } from './grok-usage';
+export type { GrokHunkTrackingMode, GrokTrackedFile, GrokTrackedHunk } from './grok-hunks';
 export type { GrokCommand, GrokCommandCatalog, GrokSessionInfo, GrokSessionContext, GrokWorkspaceSession, GrokWorkspaceSessionPage, GrokWorkspaceSessionSearchPage } from './grok-session-details';
 export type { GrokSkillDescriptor, GrokWorkflowDescriptor, GrokHookDescriptor, GrokHooksCatalog, GrokPluginDescriptor, GrokExtensionActionReceipt } from './grok-extensions-catalog';
 export type {

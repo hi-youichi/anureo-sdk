@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { ClientApp } from '@agentclientprotocol/sdk';
 import type { CompactStartParams, HistoryPage, HistoryReadParams, InitializeParams, InitializeResult, JsonObject, MaintenanceResult, RevertResult, SessionOpenParams, SessionRevertParams } from '@anureo/protocol';
 import { HarnessSdkError, waitForRequest, type BackendSession, type SessionEventSink } from '@anureo/sdk';
@@ -26,6 +26,10 @@ import {
   grokPluginCatalog, grokExtensionActionReceipt, type GrokSkillDescriptor, type GrokWorkflowDescriptor,
   type GrokHooksCatalog, type GrokPluginDescriptor, type GrokExtensionActionReceipt,
 } from './grok-extensions-catalog';
+import {
+  GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION, grokTrackedPath, isLocalGrokTrackedPath, grokTrackedFiles, grokTrackedHunks, grokHunkActionReceipt,
+  type GrokHunkTrackingMode, type GrokTrackedFile, type GrokTrackedHunk,
+} from './grok-hunks';
 import { errorFromNative } from './request-error';
 import type { AcpAdapterOptions } from './options';
 
@@ -40,6 +44,7 @@ const GROK_PROMPT_SUGGESTION_EXTENSION = { name: 'x-anureo/grok-prompt-suggestio
 const GROK_SIDE_QUESTION_EXTENSION = { name: 'x-anureo/grok-side-question', version: '1', method: '_x.ai/btw' } as const;
 const GROK_SIDE_QUESTION_PROMOTION = { name: 'x-anureo/grok-side-question-promotion', version: '1', method: '_x.ai/btw/promote' } as const;
 const GROK_LIVE_EXTENSIONS = [...GROK_SESSION_READERS, GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_PROMPT_HISTORY_EXTENSION, GROK_TITLE_EXTENSION, GROK_RECAP_EXTENSION, GROK_PROMPT_SUGGESTION_EXTENSION, GROK_SIDE_QUESTION_EXTENSION, GROK_SIDE_QUESTION_PROMOTION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION, GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION] as const;
+const GROK_HUNK_EXTENSIONS = [GROK_HUNK_FILES, GROK_HUNKS, GROK_HUNK_ACTION] as const;
 
 export interface GrokSideAnswer {
   answer: string;
@@ -61,6 +66,8 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
   nativeStructuredOutput?: boolean;
   /** Let an approval-capable client make explicit Grok workspace trust decisions. */
   interactiveFolderTrust?: boolean;
+  /** Opt into Grok's native tracking for changes made in this workspace. */
+  hunkTracking?: GrokHunkTrackingMode;
   /**
    * Opt into the allow-once policy for unattended hosts, overriding autoRespondPermission. The decision stays
    * on the client side and emits an ACP_PERMISSION_AUTO_ANSWERED notice. Requests without a matching option
@@ -88,13 +95,16 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
 export class GrokBuildAcpAdapter extends AcpAdapter {
   private folderTrustAvailable = false;
 
-  constructor(options: AcpAdapterOptions, hasNativeStructuredOutput?: ConstructorParameters<typeof AcpAdapter>[1], private readonly interactiveFolderTrust = false) {
+  constructor(options: AcpAdapterOptions, hasNativeStructuredOutput?: ConstructorParameters<typeof AcpAdapter>[1], private readonly interactiveFolderTrust = false, private readonly hunkTracking?: GrokHunkTrackingMode) {
     super(options, hasNativeStructuredOutput);
   }
 
   protected override vendorClientCapabilities(params: InitializeParams): JsonObject {
     this.folderTrustAvailable = this.interactiveFolderTrust && params.clientCapabilities?.interactions?.includes('approval') === true;
-    return this.folderTrustAvailable ? { 'x.ai/folderTrust': { interactive: true } } : {};
+    return {
+      ...(this.folderTrustAvailable ? { 'x.ai/folderTrust': { interactive: true } } : {}),
+      ...(this.hunkTracking ? { 'x.ai/hunkTracker': { mode: this.hunkTracking } } : {}),
+    };
   }
   override async initialize(params: InitializeParams): Promise<InitializeResult> {
     const result = await super.initialize(params);
@@ -134,7 +144,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_USAGE_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
     }
-    for (const { name, version } of GROK_LIVE_EXTENSIONS) {
+    for (const { name, version } of [...GROK_LIVE_EXTENSIONS, ...(this.hunkTracking ? GROK_HUNK_EXTENSIONS : [])]) {
       if (this.unavailableLiveExtensions.has(name) || this.capabilities.extensions?.some(extension => extension.name === name)) continue;
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), { name, version }];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
@@ -366,6 +376,40 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     }
   }
 
+  async listTrackedFiles(sessionId: string): Promise<GrokTrackedFile[]> {
+    if (!this.hunkTracking) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    const session = this.liveSession(sessionId);
+    return grokTrackedFiles(await this.readSessionDetails(session, GROK_HUNK_FILES), session.cwd);
+  }
+
+  async listTrackedHunks(sessionId: string, file: string): Promise<GrokTrackedHunk[]> {
+    const session = this.liveSession(sessionId);
+    const path = grokTrackedPath(session.cwd, file);
+    if (!path || !(await this.listTrackedFiles(sessionId)).some(item => item.path === path)
+        || (!this.options.connect && !(await isLocalGrokTrackedPath(resolve(session.cwd), path)))) {
+      throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    }
+    const reply = await this.readSessionDetails(session, GROK_HUNKS, { path: resolve(session.cwd, path) });
+    return grokTrackedHunks(reply, session.cwd, path);
+  }
+
+  async reviewTrackedHunk(sessionId: string, file: string, hunkId: string, action: 'accept' | 'reject'): Promise<{ hunkId: string; action: 'accept' | 'reject' }> {
+    if (action !== 'accept' && action !== 'reject') throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    if (!(await this.listTrackedHunks(sessionId, file)).some(hunk => hunk.id === hunkId)) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+    if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+    if (session.activeTurn || session.state.activeTurnIds.length) throw new HarnessSdkError('SESSION_BUSY');
+    try { grokHunkActionReceipt(await this.readSessionDetails(session, GROK_HUNK_ACTION, { hunkId, action })); }
+    catch (error) {
+      if (error instanceof HarnessSdkError && error.code === 'SESSION_CLOSED') {
+        throw new HarnessSdkError('GROK_HUNK_ACTION_UNCONFIRMED', 'Grok closed before the change review was confirmed', false, true);
+      }
+      throw error;
+    }
+    return { hunkId, action };
+  }
+
   async listWorkspaceSessions(sessionId: string, { limit = 30, cursor }: { limit?: number; cursor?: string } = {}): Promise<GrokWorkspaceSessionPage> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new HarnessSdkError('INVALID_PARAMS');
     const session = this.liveSession(sessionId);
@@ -497,7 +541,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     return after;
   }
 
-  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
+  private async readSessionDetails(session: AcpBackendSession, extension: typeof GROK_LIVE_EXTENSIONS[number] | typeof GROK_HUNK_EXTENSIONS[number], options?: JsonObject): Promise<unknown> {
     if (this.unavailableLiveExtensions.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
     try {
       const reply = await this.call(extension.method, { ...options, sessionId: session.nativeId });
@@ -975,9 +1019,10 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
  */
 export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): GrokBuildAcpAdapter {
   const {
-    grokHome, authMethodId, nativeStructuredOutput = false, interactiveFolderTrust = false, autoApprove = false, alwaysApprove = false, agentArgs = [],
+    grokHome, authMethodId, nativeStructuredOutput = false, interactiveFolderTrust = false, hunkTracking, autoApprove = false, alwaysApprove = false, agentArgs = [],
     rules, systemPromptOverride, agentProfile, pluginDirs, ...rest
   } = options;
+  if (hunkTracking !== undefined && hunkTracking !== 'agent_only' && hunkTracking !== 'all_dirty') throw new HarnessSdkError('INVALID_PARAMS');
   const meta: JsonObject = {
     clientUserMessageEcho: true,
     ...(rules !== undefined ? { rules } : {}),
@@ -1004,7 +1049,7 @@ export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): Gr
     },
     ...(Object.keys(meta).length ? { sessionMeta: meta } : {}),
     ...(autoApprove ? { autoRespondPermission: 'allow-once' as const } : {}),
-  }, nativeStructuredOutput ? info => supportsStructuredOutputVersion(record(info._meta).agentVersion) : undefined, interactiveFolderTrust);
+  }, nativeStructuredOutput ? info => supportsStructuredOutputVersion(record(info._meta).agentVersion) : undefined, interactiveFolderTrust, hunkTracking);
 }
 
 /** Use the ACP handshake's agent version, which differs from the public CLI build number. */
