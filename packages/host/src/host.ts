@@ -501,7 +501,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-folder-trust-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -869,7 +869,16 @@ export class HarnessHost {
         const item=this.store.interaction(current!.id,str(p,"interactionId"));
         if(item.state!=="pending")throw new HostError(item.resolution?.reason==="HOST_RESTARTED"?"INTERACTION_EXPIRED":"INTERACTION_ALREADY_RESOLVED");
         if(p.expectedInteractionRevision!==item.revision)throw new HostError("REVISION_CONFLICT");
-        if(method==="hx.interaction.respond"){try{assertInteractionResponse(item.request,p.response);}catch{throw new HostError("INVALID_PARAMS");}this.redactor(current!.id).rememberResponse(item.request,p.response as InteractionResponse);}
+        if(method==="hx.interaction.respond"){
+          const answer=p.response;
+          try{assertInteractionResponse(item.request,answer);}catch{throw new HostError("INVALID_PARAMS");}
+          const response=answer as InteractionResponse;
+          if(item.request.kind==="approval"&&item.request.presentation==="folderTrust"&&response.kind==="approval"&&response.optionId==="trust"){
+            if(principal.service||current!.managed)throw new HostError("PROJECT_FORBIDDEN");
+            await this.runtimeAdministration(principal);
+          }
+          this.redactor(current!.id).rememberResponse(item.request,response);
+        }
       }
       if(current&&method==="hx.turn.start"&&!p._trustedQueue&&this.store.queue(current.id).items.length)throw new HostError("SESSION_BUSY");
       if(current?.status==="recoveryRequired"&&method!=="hx.turn.interrupt")throw new HostError("RECOVERY_REQUIRED");

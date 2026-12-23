@@ -3592,7 +3592,7 @@ validate108.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false}
 
 const schema46 = {"type":"object","properties":{"type":{"const":"interaction/requested"},"payload":{"$ref":"#/$defs/InteractionRequested"}},"required":["type","payload"],"additionalProperties":true};
 const schema47 = {"oneOf":[{"$ref":"#/$defs/ApprovalInteraction"},{"$ref":"#/$defs/UserInputInteraction"},{"$ref":"#/$defs/ElicitationInteraction"},{"$ref":"#/$defs/DynamicToolInteraction"}]};
-const schema48 = {"type":"object","properties":{"interactionId":{"type":"string","minLength":1},"title":{"type":"string"},"turnId":{"type":"string"},"itemId":{"type":"string"},"createdAt":{"type":"string"},"expiresAt":{"type":"string"},"privatePayload":{"$ref":"#/$defs/JsonObject"},"privatePayloadAvailable":{"type":"boolean"},"kind":{"const":"approval"},"presentation":{"const":"planReview"},"options":{"type":"array","items":{"$ref":"#/$defs/ApprovalOption"},"minItems":1},"input":{"$ref":"#/$defs/JsonValue"}},"required":["interactionId","kind","options"],"additionalProperties":true};
+const schema48 = {"type":"object","properties":{"interactionId":{"type":"string","minLength":1},"title":{"type":"string"},"turnId":{"type":"string"},"itemId":{"type":"string"},"createdAt":{"type":"string"},"expiresAt":{"type":"string"},"privatePayload":{"$ref":"#/$defs/JsonObject"},"privatePayloadAvailable":{"type":"boolean"},"kind":{"const":"approval"},"presentation":{"enum":["planReview","folderTrust"]},"options":{"type":"array","items":{"$ref":"#/$defs/ApprovalOption"},"minItems":1},"input":{"$ref":"#/$defs/JsonValue"}},"required":["interactionId","kind","options"],"additionalProperties":true};
 const schema49 = {"type":"object","properties":{"id":{"type":"string","minLength":1},"label":{"type":"string"},"semantic":{"enum":["allowOnce","allowSession","deny","allowWithRule","cancel"]},"description":{"type":"string"},"allowsFeedback":{"type":"boolean"}},"required":["id","label"],"additionalProperties":true};
 
 function validate115(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
@@ -3874,8 +3874,9 @@ errors++;
 }
 }
 if(data.presentation !== undefined){
-if("planReview" !== data.presentation){
-const err12 = {instancePath:instancePath+"/presentation",schemaPath:"#/properties/presentation/const",keyword:"const",params:{allowedValue: "planReview"},message:"must be equal to constant"};
+let data9 = data.presentation;
+if(!((data9 === "planReview") || (data9 === "folderTrust"))){
+const err12 = {instancePath:instancePath+"/presentation",schemaPath:"#/properties/presentation/enum",keyword:"enum",params:{allowedValues: schema48.properties.presentation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err12];
 }
@@ -22882,8 +22883,9 @@ errors++;
 }
 }
 if(data.presentation !== undefined){
-if("planReview" !== data.presentation){
-const err12 = {instancePath:instancePath+"/presentation",schemaPath:"#/properties/presentation/const",keyword:"const",params:{allowedValue: "planReview"},message:"must be equal to constant"};
+let data9 = data.presentation;
+if(!((data9 === "planReview") || (data9 === "folderTrust"))){
+const err12 = {instancePath:instancePath+"/presentation",schemaPath:"#/properties/presentation/enum",keyword:"enum",params:{allowedValues: schema48.properties.presentation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err12];
 }

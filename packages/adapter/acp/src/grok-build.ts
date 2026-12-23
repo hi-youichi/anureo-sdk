@@ -1,12 +1,12 @@
 import { homedir } from 'node:os';
-import { join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import type { ClientApp } from '@agentclientprotocol/sdk';
 import type { CompactStartParams, HistoryPage, HistoryReadParams, InitializeParams, InitializeResult, JsonObject, MaintenanceResult, RevertResult, SessionOpenParams, SessionRevertParams } from '@anureo/protocol';
 import { HarnessSdkError, waitForRequest, type BackendSession, type SessionEventSink } from '@anureo/sdk';
 import { AcpAdapter, type AcpBackendSession } from './adapter';
 import { GROK_QUEUE_EVENTS, GrokSessionEvents, type GrokQueueCommand, type GrokQueueCommandResult, type GrokQueueSnapshot } from './grok-events';
 import { DEFAULT_STDERR_TAIL_LINES } from './diagnostics';
-import { GROK_PLAN_REVIEW_EXTENSION, grokPlanApproval, grokUserQuestion } from './grok-interactions';
+import { GROK_FOLDER_TRUST_EXTENSION, GROK_PLAN_REVIEW_EXTENSION, grokFolderTrust, grokPlanApproval, grokUserQuestion } from './grok-interactions';
 import { grokPromptIdentity, grokPrompts, grokReplay, readGrokHistory, verifyGrokPrefix, verifyGrokPromptHistory } from './grok-history';
 import { record } from './mapping';
 import { GROK_TASKS_EXTENSION, GrokTaskState, grokTaskList, grokTaskStopReceipt, type GrokBackgroundTask, type GrokBackgroundTaskStopReceipt } from './grok-tasks';
@@ -59,6 +59,8 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
   authMethodId?: string;
   /** Use native JSON Schema on compatible Grok builds with a schema-capable model endpoint. Defaults to the MCP output path. */
   nativeStructuredOutput?: boolean;
+  /** Let an approval-capable client make explicit Grok workspace trust decisions. */
+  interactiveFolderTrust?: boolean;
   /**
    * Opt into the allow-once policy for unattended hosts, overriding autoRespondPermission. The decision stays
    * on the client side and emits an ACP_PERMISSION_AUTO_ANSWERED notice. Requests without a matching option
@@ -84,8 +86,22 @@ export interface GrokBuildAcpOptions extends Omit<AcpAdapterOptions, 'command' |
 
 /** Grok Build ACP adapter with a session-scoped native interjection operation. */
 export class GrokBuildAcpAdapter extends AcpAdapter {
+  private folderTrustAvailable = false;
+
+  constructor(options: AcpAdapterOptions, hasNativeStructuredOutput?: ConstructorParameters<typeof AcpAdapter>[1], private readonly interactiveFolderTrust = false) {
+    super(options, hasNativeStructuredOutput);
+  }
+
+  protected override vendorClientCapabilities(params: InitializeParams): JsonObject {
+    this.folderTrustAvailable = this.interactiveFolderTrust && params.clientCapabilities?.interactions?.includes('approval') === true;
+    return this.folderTrustAvailable ? { 'x.ai/folderTrust': { interactive: true } } : {};
+  }
   override async initialize(params: InitializeParams): Promise<InitializeResult> {
     const result = await super.initialize(params);
+    if (this.folderTrustAvailable && !this.capabilities.extensions?.some(extension => extension.name === GROK_FOLDER_TRUST_EXTENSION.name)) {
+      this.capabilities.extensions = [...(this.capabilities.extensions ?? []), GROK_FOLDER_TRUST_EXTENSION];
+      result.capabilities.extensions = structuredClone(this.capabilities.extensions);
+    }
     if (this.interjectionAvailable && !result.capabilities.extensions?.some(extension => extension.name === INTERJECT_EXTENSION.name)) {
       this.capabilities.extensions = [...(this.capabilities.extensions ?? []), INTERJECT_EXTENSION];
       result.capabilities.extensions = structuredClone(this.capabilities.extensions);
@@ -869,6 +885,13 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
   }
 
   protected override registerVendorRequests(app: ClientApp): void {
+    app.onRequest('_x.ai/folder_trust/request', grokFolderTrust, ({ params, requestId }) => {
+      if (!this.folderTrustAvailable) return params.respond(null);
+      return this.requestVendorInteraction(params.sessionId, requestId, {
+        ...params.request, interactionId: `grok-folder-trust:${requestId}`,
+      }, params.respond, session => isAbsolute(params.cwd) && isAbsolute(params.workspace)
+        && relative(session.cwd, params.cwd) === '' && relative(session.cwd, params.workspace) === '');
+    });
     app.onRequest('_x.ai/ask_user_question', grokUserQuestion, ({ params, requestId }) =>
       this.requestVendorInteraction(params.sessionId, requestId, { ...params.request, interactionId: `grok-question:${requestId}` }, params.respond));
     app.onRequest('_x.ai/exit_plan_mode', grokPlanApproval, ({ params, requestId }) =>
@@ -952,7 +975,7 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
  */
 export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): GrokBuildAcpAdapter {
   const {
-    grokHome, authMethodId, nativeStructuredOutput = false, autoApprove = false, alwaysApprove = false, agentArgs = [],
+    grokHome, authMethodId, nativeStructuredOutput = false, interactiveFolderTrust = false, autoApprove = false, alwaysApprove = false, agentArgs = [],
     rules, systemPromptOverride, agentProfile, pluginDirs, ...rest
   } = options;
   const meta: JsonObject = {
@@ -981,7 +1004,7 @@ export function createGrokBuildAcpAdapter(options: GrokBuildAcpOptions = {}): Gr
     },
     ...(Object.keys(meta).length ? { sessionMeta: meta } : {}),
     ...(autoApprove ? { autoRespondPermission: 'allow-once' as const } : {}),
-  }, nativeStructuredOutput ? info => supportsStructuredOutputVersion(record(info._meta).agentVersion) : undefined);
+  }, nativeStructuredOutput ? info => supportsStructuredOutputVersion(record(info._meta).agentVersion) : undefined, interactiveFolderTrust);
 }
 
 /** Use the ACP handshake's agent version, which differs from the public CLI build number. */

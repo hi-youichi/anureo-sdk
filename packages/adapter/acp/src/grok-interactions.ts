@@ -9,6 +9,33 @@ function requiredString(value: unknown, field: string): string {
   return value;
 }
 
+export const GROK_FOLDER_TRUST_EXTENSION = { name: 'x-anureo/grok-folder-trust', version: '1' } as const;
+
+export function grokFolderTrust(value: unknown) {
+  const params = record(value);
+  const sessionId = requiredString(params.sessionId, 'session ID');
+  const cwd = requiredString(params.cwd, 'working directory');
+  const workspace = requiredString(params.workspace, 'workspace');
+  if (!Array.isArray(params.configKinds)) throw new RequestError(-32602, 'Invalid Grok workspace configuration kinds');
+  const configKinds = params.configKinds.filter((kind): kind is string => typeof kind === 'string' && /^[a-z_-]{1,40}$/i.test(kind)).slice(0, 25);
+  const request: Omit<ApprovalInteraction, 'interactionId'> = {
+    kind: 'approval',
+    presentation: 'folderTrust',
+    title: 'Trust this Grok workspace?',
+    input: { workspace, configKinds },
+    options: [
+      { id: 'reject', label: 'Keep project configuration disabled', semantic: 'deny' },
+      { id: 'trust', label: 'Trust this workspace', description: 'Apply this trust decision to Grok sessions using this workspace.' },
+    ],
+  };
+  return {
+    sessionId, cwd, workspace, request,
+    respond(answer: InteractionResponse | null) {
+      return { outcome: answer?.kind === 'approval' && answer.optionId === 'trust' ? 'trust' : 'reject' } as const;
+    },
+  };
+}
+
 export function grokPlanApproval(value: unknown) {
   const params = record(value);
   const sessionId = requiredString(params.sessionId, 'session ID');

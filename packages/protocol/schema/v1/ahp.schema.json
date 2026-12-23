@@ -2148,7 +2148,7 @@
           "const": "approval"
         },
         "presentation": {
-          "const": "planReview"
+          "enum": ["planReview", "folderTrust"]
         },
         "options": {
           "type": "array",

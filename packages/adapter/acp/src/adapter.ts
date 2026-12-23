@@ -73,7 +73,7 @@ export class AcpAdapter implements HarnessAdapter {
         fs: { readTextFile: !!this.options.fs?.readTextFile, writeTextFile: !!this.options.fs?.writeTextFile }, terminal: !!terminal,
         session: { configOptions: { boolean: {} }, compaction: {} }, plan: {},
         elicitation: params.clientCapabilities?.interactions?.includes('elicitation') ? { form: {}, url: {} } : undefined,
-        _meta: { ahp: { version: 1, clientRequests: ['_ahp/user_input', '_ahp/dynamic_tool'] } },
+        _meta: { ahp: { version: 1, clientRequests: ['_ahp/user_input', '_ahp/dynamic_tool'] }, ...this.vendorClientCapabilities(params) },
       } });
       if (this.closing) throw new HarnessSdkError('RUNTIME_DISPOSED');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new HarnessSdkError('PROTOCOL_VERSION_UNSUPPORTED');
@@ -518,9 +518,14 @@ export class AcpAdapter implements HarnessAdapter {
     return { app, terminal };
   }
   protected registerVendorRequests(_app: acp.ClientApp): void {}
+  protected vendorClientCapabilities(_params: InitializeParams): JsonObject { return {}; }
 
-  protected requestVendorInteraction<T>(sessionId: string, id: acp.JsonRpcId, request: InteractionRequested, transform: (response: InteractionResponse | null) => T): Promise<T> {
+  protected requestVendorInteraction<T>(
+    sessionId: string, id: acp.JsonRpcId, request: InteractionRequested, transform: (response: InteractionResponse | null) => T,
+    allowed?: (session: AcpBackendSession) => boolean,
+  ): Promise<T> {
     const session = this.backend(sessionId);
+    if (allowed && !allowed(session)) return Promise.resolve(transform(null));
     const scoped = { ...request, ...(session.interactionTurn ? { turnId: session.interactionTurn } : {}) };
     assertDefinition<InteractionRequested>('InteractionRequested', scoped);
     return this.interaction(session, id, scoped, transform);
