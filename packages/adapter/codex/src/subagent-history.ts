@@ -1,6 +1,6 @@
 /** Read a spawned thread without resuming it or taking ownership of its execution. */
 import { HarnessSdkError, capItem } from '@anureo/sdk'
-import { spawnHarnessProcess } from '@anureo/sdk/process'
+import { openCodexTransport } from './transport'
 import type { HistoryItem, HistoryPage } from '@anureo/protocol'
 import { CodexJsonlClient, CodexRpcError } from './jsonl'
 import { record, string } from './native-values'
@@ -63,9 +63,7 @@ export function validateSubagentHistory(params: CodexSubagentHistoryParams): Sub
 }
 
 export async function openSubagentReadClient(options: CodexAdapterOptions): Promise<CodexJsonlClient> {
-  const process = await (options.processFactory ?? spawnHarnessProcess)({
-    command: options.command, args: options.args ?? ['app-server'], cwd: options.cwd, env: options.env, owned: true,
-  })
+  const process = await openCodexTransport(options)
   return new CodexJsonlClient(process, {
     notification: async () => {},
     request: async (_request, _reply, reject) => { await reject(-32601, 'Subagent history is read-only') },

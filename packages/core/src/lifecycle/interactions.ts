@@ -151,6 +151,12 @@ export class InteractionRegistry {
     const outcome = reason === "connection_lost" ? "unknown" : "cancelled";
     await Promise.allSettled(ids.map((id) => this.cancelOne(id, { reason, outcome, force: true })));
   }
+
+  /** Release this observer's waiters while the independently owned runtime keeps its requests. */
+  async detachAll(reason: string): Promise<void> {
+    await Promise.allSettled([...this.records.keys()].map(interactionId =>
+      this.resolveExternally({ interactionId, outcome: 'unknown', reason })));
+  }
   /**
    * Publish native-side settlement without calling the responder; ignore unknown/resolved IDs
    * and reject the waiter even for responded because no value is supplied. Clear expiry and release

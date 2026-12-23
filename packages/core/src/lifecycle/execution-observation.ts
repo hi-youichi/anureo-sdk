@@ -15,8 +15,6 @@ export interface ExecutionObservation {
   readonly events: EventHub<AhpEvent>;
   /** Session.retainEvent resolves the frozen snapshot at native completion. Session.endObservation rejects unfinished results on closure. */
   readonly result: Promise<TurnResult>;
-  /** Session.retainEvent sets this on turn/completed before publishing the terminal event and ending its stream. */
-  readonly terminal: boolean;
   /**
    * Turn.steer explicitly invokes the callback installed by Session.context. It normalizes input and
    * awaits Session.request('turn/steer') with this execution as the atomic target. It discards the

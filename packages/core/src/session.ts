@@ -10,7 +10,7 @@ import { SecretRedactor } from './privacy/secrets';
 import type { BackendSession, EventScope, NativeInteractionResponder, SessionEventSink, SessionMethod } from './ports';
 import { EventHub } from './lifecycle/events';
 import { guardRequest } from './requests/guard';
-import { ResultAccumulator } from './lifecycle/result';
+import { ResultAccumulator, retainedResultSize } from './lifecycle/result';
 import { Turn } from './turn';
 import type { ExecutionObservation } from './lifecycle/execution-observation';
 import type { EventSubscriptionOptions, RequestOptions, TurnResult } from './types';
@@ -18,7 +18,7 @@ import { deferred } from './lifecycle/deferred';
 import { immutable } from './lifecycle/immutable';
 import { inputBlocks } from './lifecycle/input';
 import { InputHookQueue, type HookInput, type InputHooks } from './lifecycle/input-hooks';
-import { DEFAULT_MAX_RESULT_BYTES, positive } from './lifecycle/limits';
+import { positive } from './lifecycle/limits';
 import { combined, observationClosed } from './lifecycle/errors';
 
 /**
@@ -34,6 +34,7 @@ export class Session implements SessionEventSink {
    */
   constructor(private readonly params: SessionOpenParams, private readonly options: ClientOptions, capabilities: Capabilities, private readonly createId: () => string, private readonly releaseOwnership?: (session: Session) => void, inputHooks?: InputHooks) {
     if (inputHooks?.hasInputHooks) this.inputQueue = new InputHookQueue(inputHooks);
+    this.retainedResultLimit = positive(options.limits?.maxRetainedResultBytes, 16 * 1024 * 1024);
     this.streamId = createId();
     this.state = { binding: immutable(params.binding), capabilities: immutable(capabilities), capabilityRevision: 1, config: structuredClone(params.config ?? {}), status: 'opening', activeTurnIds: [], ...(params.model ? { model: params.model } : {}) };
     this.secrets = new SecretRedactor(value => options.runtime?.onMarkedSecret?.(this.binding, value));
@@ -224,7 +225,10 @@ export class Session implements SessionEventSink {
    * owns its work; Session aborts its signal on settlement/teardown without cancelling that work.
    */
   async requestInteraction(request: InteractionRequested, responder: NativeInteractionResponder): Promise<InteractionResponse> {
-    if (this.closed) { await responder(null, 'session_closed'); throw new HarnessSdkError('SESSION_CLOSED'); }
+    if (this.closed) {
+      if (!this.options.runtime?.detachInteractions) await responder(null, 'session_closed');
+      throw new HarnessSdkError('SESSION_CLOSED');
+    }
     if (!this.capabilities.interactions?.includes(request.kind) || !Object.hasOwn(this.options.interactions ?? {}, request.kind)) { await responder(null, 'unsupported'); throw new HarnessSdkError('INTERACTION_UNSUPPORTED'); }
     const handler = this.options.interactions?.[request.kind] as InteractionHandler | undefined;
     if (handler && this.handlerCount >= (this.options.runtime?.maxPendingInteractions ?? 32)) { await responder(null, 'capacity'); throw new HarnessSdkError('BACKPRESSURE_EXCEEDED'); }
@@ -251,10 +255,9 @@ export class Session implements SessionEventSink {
    */
   async fail(cause: unknown): Promise<void> {
     if (this.closed) return;
-    const cancellation = this.cancelInteractions('connection_lost');
+    const release = this.releaseObservation('connection_lost');
     this.endObservation(new HarnessSdkError(sdkError(cause).code, 'Session observation failed', false, true, { source: 'sdk' }));
-    await cancellation;
-    await this.disposeBackend().catch(() => {});
+    await release.catch(() => {});
   }
   /**
    * Request native close and await interaction and backend cleanup. Concurrent close calls share the
@@ -274,7 +277,7 @@ export class Session implements SessionEventSink {
    */
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
-    this.disposal = this.cancelInteractions('runtime_disposed').then(() => this.disposeBackend());
+    this.disposal = this.releaseObservation('runtime_disposed');
     this.endObservation(observationClosed(), 'SESSION_CLOSED');
     return this.disposal;
   }
@@ -293,9 +296,9 @@ export class Session implements SessionEventSink {
   private source = Promise.resolve();
   private backlog = 0;
   private pendingBytes = 0;
-  private totalBytes = 0;
   private readonly hub = new EventHub<AhpEvent>();
   private readonly executions = new Map<string, Execution>();
+  private readonly retainedResultLimit: number;
   private readonly submissions = new Map<string, SubmissionRecord>();
   private readonly requests = new Map<string, RequestRecord>();
   private readonly inputQueue?: InputHookQueue;
@@ -338,9 +341,9 @@ export class Session implements SessionEventSink {
     if (this.executions.size >= limit) this.reclaimExecution();
     if (this.executions.size >= limit) throw new HarnessSdkError('BACKPRESSURE_EXCEEDED', 'Execution observation limit exceeded');
     const completion = deferred<TurnResult>();
-    const context: Execution = {
-      id, completion, result: completion.promise, events: new EventHub(), started: false, terminal: false, items: new Map(),
-      accumulator: new ResultAccumulator(positive(this.options.limits?.maxResultBytes, DEFAULT_MAX_RESULT_BYTES), positive(this.options.limits?.maxItems, 2048)),
+    const events = new EventHub<AhpEvent>();
+    const observation: ExecutionObservation = {
+      id, result: completion.promise, events,
       /**
        * context installs this port on the shared observation; Turn.steer invokes it explicitly.
        * Normalize input and await request with this execution's atomic target. Admission/dispatch/
@@ -354,27 +357,54 @@ export class Session implements SessionEventSink {
        */
       interrupt: async wait => { await this.request('turn/interrupt', { ...this.requestIdentity(), turnId: id }, wait); },
     };
-    this.executions.set(id, context); return context;
+    const execution: Execution = { id, completion, events, observation, started: false, terminal: false, items: new Map(), accumulator: new ResultAccumulator() };
+    this.executions.set(id, execution); return execution;
   }
   /**
-   * Under count or byte pressure, remove the oldest eligible terminal execution, subtract its retained
-   * bytes and remove its acknowledged submissions. Older unbound inputs pin possible late results.
-   * Return false if nothing can be evicted. Existing Turn handles keep their shared context.
+   * At the execution count limit, remove the oldest eligible terminal execution and its acknowledged
+   * submissions. Older unbound inputs pin possible late results. Existing Turn handles keep their
+   * shared context.
    */
-  private reclaimExecution(except?: Execution): boolean {
+  private reclaimExecution(): void {
     for (const [key, execution] of this.executions) {
-      if (!execution.terminal || execution === except) continue;
+      if (!execution.terminal) continue;
       const terminalSeq = execution.terminalSeq;
       // New inputs cannot need an already-ended execution; older unbound inputs may.
       const pinned = terminalSeq !== undefined && [...this.submissions.values()].some(submission =>
         !submission.definitivelyRejected && !submission.target && submission.createdSeq < terminalSeq);
       if (pinned) continue;
-      this.totalBytes -= execution.accumulator.size;
+      this.releaseResult(execution);
       this.executions.delete(key);
       for (const [id, record] of this.submissions) if (record.target === execution && record.acknowledged) this.submissions.delete(id);
-      return true;
+      return;
     }
-    return false;
+  }
+
+  /** Preserve lifecycle markers and existing handles when the session releases its result cache. */
+  private releaseResult(execution: Execution): void {
+    delete execution.observation;
+    delete execution.resultBytes;
+    for (const record of this.submissions.values()) {
+      if (record.target === execution) delete record.executionBinding;
+    }
+  }
+
+  private trimCompletedResults(): void {
+    let bytes = 0;
+    for (const execution of this.executions.values()) bytes += execution.resultBytes ?? 0;
+    if (bytes <= this.retainedResultLimit) return;
+
+    let oldestUnbound = Infinity;
+    for (const record of this.submissions.values()) {
+      if (!record.target && !record.definitivelyRejected) oldestUnbound = Math.min(oldestUnbound, record.createdSeq);
+    }
+    for (const execution of this.executions.values()) {
+      const { resultBytes, terminalSeq } = execution;
+      if (resultBytes === undefined || terminalSeq === undefined || terminalSeq > oldestUnbound) continue;
+      bytes -= resultBytes;
+      this.releaseResult(execution);
+      if (bytes <= this.retainedResultLimit) break;
+    }
   }
   /** emit and tryEmit share the configured count budget, which defaults to 2048 queued events. */
   private maxQueuedEvents(): number {
@@ -405,6 +435,7 @@ export class Session implements SessionEventSink {
     const event = { ...eventScope, ...(turnId ? { turnId } : {}), sessionId: this.id, streamId: this.streamId, seq: ++this.seq, timestamp: (this.options.runtime?.now ?? (() => new Date().toISOString()))(), ...publicPayload };
     assertEvent(event);
     if (admitted.execution) this.retainEvent(admitted.execution, event);
+    if (event.type === 'turn/completed' || event.type === 'submission/bound' || event.type === 'submission/status') this.trimCompletedResults();
     this.updateStatus();
     this.hub.publish(event);
   }
@@ -485,7 +516,7 @@ export class Session implements SessionEventSink {
       submission.definitivelyRejected = !outcomeUnknown;
       const error = event.payload.error;
       const code = error?.code ?? (outcomeUnknown ? 'RESULT_UNKNOWN' : 'SUBMISSION_REJECTED');
-      submission.executionBinding.reject(new HarnessSdkError(code, code, error?.retryable ?? false, outcomeUnknown));
+      submission.executionBinding?.reject(new HarnessSdkError(code, code, error?.retryable ?? false, outcomeUnknown));
     }
     return this.projectSubmissionStatus(event);
   }
@@ -550,23 +581,20 @@ export class Session implements SessionEventSink {
     return true;
   }
   /**
-   * publish passes an admitted public event here before session-wide fanout. Accumulate bounded result
-   * content and update shared byte accounting; accumulator/budget errors throw into emit's failure chain.
-   * For native completion, record terminal sequence and resolve Turn.result before publishing and ending
-   * the execution hub. Session-wide publication and activity recomputation remain with publish.
+   * Accumulate result items for a live execution. On native completion, finish its result and release
+   * provisional state before publishing the terminal event. Late item events leave the frozen result
+   * intact and still proceed through session-wide publication.
    */
   private retainEvent(execution: Execution, event: AhpEvent): void {
-    const previous = execution.accumulator.size;
-    execution.accumulator.accept(event);
-    this.totalBytes += execution.accumulator.size - previous;
-    const limit = positive(this.options.limits?.maxResultBytes, DEFAULT_MAX_RESULT_BYTES);
-    while (this.totalBytes > limit) {
-      if (!this.reclaimExecution(execution)) throw new HarnessSdkError('RESULT_BUDGET_EXCEEDED');
-    }
+    if (!execution.terminal) execution.accumulator.accept(event);
     if (event.type === 'turn/completed') {
+      const result = execution.accumulator.finish(event.payload);
+      execution.accumulator.clear();
       execution.terminal = true;
       execution.terminalSeq = this.seq;
-      execution.completion.resolve(execution.accumulator.finish(event.payload));
+      execution.resultBytes = retainedResultSize(result, this.retainedResultLimit);
+      execution.completion?.resolve(result);
+      delete execution.completion;
     }
     execution.events.publish(event);
     if (execution.terminal) execution.events.end();
@@ -587,7 +615,9 @@ export class Session implements SessionEventSink {
     if (record.target && record.target.id !== turnId) throw new HarnessSdkError('PROTOCOL_ERROR', 'Submission rebound');
     if (record.definitivelyRejected) throw new HarnessSdkError('PROTOCOL_ERROR', 'Rejected submission bound');
     record.target ??= this.context(turnId);
-    record.executionBinding.resolve(record.target);
+    const observation = record.target.observation;
+    if (observation) record.executionBinding?.resolve(observation);
+    else record.executionBinding?.reject(new HarnessSdkError('TURN_RESULT_EXPIRED'));
   }
   /**
    * submitExecution uses this on dispatch rejection; onRequestFailed calls after failure-status
@@ -598,7 +628,8 @@ export class Session implements SessionEventSink {
   private rejectSubmission({ record, cause, dispatch }: { record: SubmissionRecord; cause: unknown; dispatch: 'pending' | 'acknowledged' }): void {
     record.definitivelyRejected = !sdkError(cause).outcomeUnknown;
     record.acknowledged ||= dispatch === 'acknowledged';
-    record.executionBinding.reject(cause);
+    record.executionBinding?.reject(cause);
+    if (record.definitivelyRejected) this.trimCompletedResults();
   }
   /**
    * submitExecution allocates before waiting for association; reserveSubmission also uses it for dispatch
@@ -647,12 +678,14 @@ export class Session implements SessionEventSink {
       this.validateRequestAdmission(method, params);
       record = this.getOrCreateSubmission(submissionId);
     } catch (cause) { return Promise.reject(cause); }
+    const binding = record.executionBinding;
+    if (!binding) return Promise.reject(new HarnessSdkError('TURN_RESULT_EXPIRED'));
     // Observe the association independently: no native acceptance receipt is required.
     void this.dispatchOperation(method, params, approvalMode).catch(
       /** submitExecution observes rejection independently of its binding wait; preserve the cause, but leave admitted dispatches pinned until failure-status publication. */
       cause => this.rejectSubmission({ record, cause, dispatch: record.requestId ? 'pending' : 'acknowledged' }),
     );
-    return waitForRequest(async () => new Turn(await record.executionBinding.promise), wait);
+    return waitForRequest(async () => new Turn(await binding.promise), wait);
   }
   /**
    * submitExecution checks before creating an association gate; dispatchOperation checks cache misses
@@ -955,8 +988,8 @@ export class Session implements SessionEventSink {
     this.closed = true; this.updateStatus();
     this.inputQueue?.cancel(new HarnessSdkError(pendingInputCode));
     this.ended.reject(cause);
-    for (const value of this.submissions.values()) value.executionBinding.reject(cause);
-    for (const execution of this.executions.values()) if (!execution.terminal) { execution.completion.reject(cause); execution.events.end(cause); }
+    for (const value of this.submissions.values()) value.executionBinding?.reject(cause);
+    for (const execution of this.executions.values()) if (!execution.terminal) { execution.completion?.reject(cause); execution.events.end(cause); }
     for (const controller of this.handlers.values()) controller.abort(); this.handlers.clear();
     this.hub.end(cause);
   }
@@ -1025,6 +1058,12 @@ export class Session implements SessionEventSink {
    */
   private cancelInteractions(reason: string): Promise<void> {
     return this.interactionCancellation ??= Promise.resolve().then(() => this.interactions.cancelAll(reason));
+  }
+
+  private releaseObservation(reason: string): Promise<void> {
+    if (!this.options.runtime?.detachInteractions) return this.cancelInteractions(reason).then(() => this.disposeBackend());
+    // Disconnect before rejecting local waiters, so their error handlers cannot answer the peer.
+    return this.disposeBackend().finally(() => this.interactions.detachAll(reason));
   }
   /** Share backend release and drop client ownership only after it succeeds. attach handles late backends. */
   private disposeBackend(): Promise<void> {
@@ -1106,7 +1145,7 @@ interface RequestRecord {
 /** getOrCreateSubmission allocates association separately from dispatch acknowledgement so retention can protect late native bindings. */
 interface SubmissionRecord {
   /** Resolves on association, independently of native acknowledgement or completion. */
-  executionBinding: ReturnType<typeof deferred<ExecutionObservation>>;
+  executionBinding?: ReturnType<typeof deferred<ExecutionObservation>>;
   /** Admission sequence distinguishes older unbound inputs from inputs created after completion. */
   createdSeq: number;
   /** Set only once dispatch admission reserves this submission identity. */
@@ -1119,11 +1158,14 @@ interface SubmissionRecord {
   acknowledged: boolean;
 }
 /** context's shared execution state; Turn observes it while retainEvent/endObservation own completion and stream settlement. */
-interface Execution extends ExecutionObservation {
-  /** Retains only public projected content for terminal snapshots and shared byte accounting. */
+interface Execution {
+  id: string;
+  events: EventHub<AhpEvent>;
+  observation?: ExecutionObservation;
+  /** Retains only public projected content until a terminal snapshot is ready. */
   accumulator: ResultAccumulator;
   /** Settled by retainEvent on native completion, or rejected by endObservation. */
-  completion: ReturnType<typeof deferred<TurnResult>>;
+  completion?: ReturnType<typeof deferred<TurnResult>>;
   /** Restored at attachment or admitted by the first native start event. */
   started: boolean;
   /** Set during terminal retention, before the execution's event hub ends. */
@@ -1132,4 +1174,5 @@ interface Execution extends ExecutionObservation {
   items: Map<string, 'started' | 'completed'>;
   /** Native terminal publication sequence used to protect possible late associations. */
   terminalSeq?: number;
+  resultBytes?: number;
 }

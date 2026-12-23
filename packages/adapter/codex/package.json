@@ -1,7 +1,7 @@
 {
   "name": "@anureo/adapter-codex",
   "description": "Anureo SDK adapter for the Codex CLI app-server protocol over stdio JSONL",
-  "version": "0.3.32",
+  "version": "0.3.33",
   "license": "Apache-2.0",
   "keywords": [
     "anureo",
@@ -41,7 +41,9 @@
   },
   "dependencies": {
     "@anureo/sdk": "workspace:*",
-    "@anureo/protocol": "workspace:*"
+    "@anureo/protocol": "workspace:*",
+    "@anureo/adapter-ahp": "workspace:*",
+    "websocket-driver": "0.8.3"
   },
   "devDependencies": {
     "@anureo/conformance": "workspace:*"

@@ -9,13 +9,18 @@ import type { RequestOptions } from './types';
 import type { ClientOptions } from './client-options';
 import { Session } from './session';
 import { immutable } from './lifecycle/immutable';
-import { DEFAULT_MAX_RESULT_BYTES, positive } from './lifecycle/limits';
+import { positive } from './lifecycle/limits';
 import { combined } from './lifecycle/errors';
 import { withStructuredOutput } from './structured-output/adapter';
 import { InputHooks } from './lifecycle/input-hooks';
 
 export { Session } from './session';
 export type { ClientOptions, InteractionHandlers, SubmitOptions } from './client-options';
+
+export interface SessionOpenOptions extends RequestOptions {
+  /** Register an event observer before the native backend can publish during attachment. */
+  observe?: (session: Session) => void;
+}
 
 /**
  * Open and manage sessions through one adapter. Use createClient for an initialized client, or
@@ -33,7 +38,7 @@ export class Client {
       adapter: withStructuredOutput(options.adapter, {
         queue: options.runtime?.queue,
         maxSubmissions: options.limits?.maxSubmissions,
-        maxResultBytes: options.limits?.maxResultBytes ?? DEFAULT_MAX_RESULT_BYTES,
+        maxResultBytes: options.limits?.maxResultBytes,
         maxItems: options.limits?.maxItems,
       }),
     };
@@ -79,7 +84,7 @@ export class Client {
    * rejects. The attachment wait defaults to 120 seconds unless configured by runtime.openTimeoutMs.
    * If the wait ends early, the SDK closes local observation and still releases a late backend.
    */
-  openSession(params: SessionOpenParams, wait?: RequestOptions): Promise<Session> { return this.open(params, wait); }
+  openSession(params: SessionOpenParams, wait?: SessionOpenOptions): Promise<Session> { return this.open(params, wait); }
   /**
    * Release the client and its sessions. Stop admitting opens immediately and share the disposal
    * promise across calls. Await all owned session disposal attempts before releasing the adapter.
@@ -148,12 +153,13 @@ export class Client {
    * Resolve the attached session, or await disposal before rejecting setup/wait failure
    * (aggregated if cleanup fails). attachSession continues to release late backends after wait failure.
    */
-  private async open(input: unknown, wait?: RequestOptions): Promise<Session> {
+  private async open(input: unknown, wait?: SessionOpenOptions): Promise<Session> {
     const { params, capabilities } = this.validateOpen(input, wait);
     const session = new Session(structuredClone(params), this.options, capabilities, this.createId, released => { this.owned.delete(released); }, this.inputHooks);
     // Own the sink before dispatch: native events and client disposal can race attachment.
     this.owned.add(session);
     try {
+      wait?.observe?.(session);
       await waitForRequest(() => this.attachSession(params, session), wait, this.options.runtime?.openTimeoutMs ?? 120_000);
       if (this.closed) throw new HarnessSdkError('CLIENT_DISPOSED');
       return session;

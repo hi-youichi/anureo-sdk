@@ -4,29 +4,35 @@ import { HarnessSdkError } from '../errors';
 import type { TurnResult } from '../types';
 import { immutable } from './immutable';
 
+/** Estimate retained protocol data without serializing or copying a potentially large result. */
+export function retainedResultSize(result: TurnResult, limit: number): number {
+  const pending: unknown[] = [result];
+  let bytes = 0;
+  while (pending.length > 0 && bytes <= limit) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      bytes += value.length * 2;
+    } else if (value !== null && typeof value === 'object') {
+      for (const key in value) {
+        bytes += 8 + key.length * 2;
+        if (bytes > limit) return limit + 1;
+        pending.push((value as Record<string, unknown>)[key]);
+      }
+    }
+  }
+  return Math.min(bytes, limit + 1);
+}
+
 /**
  * Session.context creates one accumulator per execution. Session.retainEvent supplies privacy-projected
  * events in publication order and uses the terminal snapshot to resolve the promise read by Turn.result.
- * Session owns event validation, publication, shared budgets and reclamation.
+ * Session owns event validation, publication and execution reclamation.
  */
 export class ResultAccumulator {
   /**
-   * Session.context supplies positive safe integers for serialized bytes and distinct items.
-   * Omitted session limits default to 16 MiB and 2,048 items before construction.
-   */
-  constructor(private readonly maxBytes: number, private readonly maxItems: number) {}
-  /**
-   * Return the UTF-8 JSON byte total of the individual items as if buffered text were materialized.
-   * Session.retainEvent uses the difference across an update for its shared budget, and
-   * Session.reclaimExecution subtracts the total on eviction. Usage and envelope bytes are excluded.
-   */
-  get size(): number { return this.bytes; }
-  /**
    * Retain detached turn usage and item content before Session.retainEvent publishes the event.
-   * Snapshots replace buffered content and completed items ignore subsequent deltas. A conflicting
-   * patch throws PROTOCOL_ERROR. Exceeding either limit throws RESULT_BUDGET_EXCEEDED. These throws
-   * reject Session.emit and reach Session.fail, which rejects unfinished Turn.result waits.
-   * Serialization and clone failures also propagate to Session.emit.
+   * Snapshots replace buffered content and completed items ignore subsequent deltas. Conflicting
+   * patches and clone failures propagate to Session.emit.
    */
   accept(event: AhpEvent): void {
     switch (event.type) {
@@ -55,11 +61,7 @@ export class ResultAccumulator {
   finish(payload: Extract<AhpEvent, { type: 'turn/completed' }>['payload']): TurnResult {
     const items = [...this.items.values()].map(materializeItem);
     const usage = payload.usage?.scope === 'turn' ? payload.usage : this.usage;
-    /**
-     * Correct append accounting when a chunk joins a trailing high surrogate to a leading low surrogate.
-     * Walk each item's parent chain to detect subagent descendants (cycle-safe, memoized): their final
-     * messages are member evidence and stay out of the host-visible turn text.
-     */
+    // Walk parent chains to keep subagent messages out of the host-visible turn text.
     const memberItems = new Map<string, boolean>();
     const isMemberItem = (item: Item): boolean => {
       const path = new Set<string>();
@@ -91,19 +93,16 @@ export class ResultAccumulator {
     return immutable({ ...common, status: payload.status });
   }
   /**
-   * Reset retained items, completion markers, usage and bytes for reuse. Previously returned snapshots
-   * stay independent.
+   * Release retained items, completion markers and usage. Previously returned snapshots stay independent.
    */
   clear(): void {
     this.items.clear();
     this.completed.clear();
     this.usage = undefined;
-    this.bytes = 0;
   }
 
   private readonly items = new Map<string, RetainedItem>();
   private readonly completed = new Set<string>();
-  private bytes = 0;
   private usage?: Usage;
   /**
    * Apply a delta for an item without a completion marker. Snapshot patches take the replacement
@@ -139,38 +138,21 @@ export class ResultAccumulator {
     this.retainSnapshot(value as unknown as Item);
   }
   /**
-   * acceptDelta supplies a matching field and its snapshot value. Check the exact JSON byte change
-   * before updating the buffer or accounting. Throw RESULT_BUDGET_EXCEEDED without retaining the
-   * chunk on overflow. An empty chunk can establish an absent or non-string field. Preserve a
-   * buffered surrogate tail across empty chunks so a later chunk can complete the pair.
+   * Buffer chunks until materialization. An empty chunk can establish an absent or non-string field.
    */
   private append(entry: RetainedItem, field: TextField, previous: unknown, chunk: string): void {
     const pending = entry.bufferedText?.[field];
     if (!chunk.length && (pending || typeof previous === 'string')) return;
-    const serializedByteDelta = serializedTextAppendByteDelta({ field, previous, chunk, bufferedText: pending });
-    if (this.bytes + serializedByteDelta > this.maxBytes) throw new HarnessSdkError('RESULT_BUDGET_EXCEEDED');
-    const bufferedText = pending ?? {
-      chunks: [typeof previous === 'string' ? previous : ''],
-    };
-    bufferedText.chunks.push(chunk);
-    if (chunk.length) bufferedText.lastCodeUnit = chunk.charCodeAt(chunk.length - 1);
-    (entry.bufferedText ??= {})[field] = bufferedText;
-    entry.serializedBytes += serializedByteDelta;
-    this.bytes += serializedByteDelta;
+    const buffers = entry.bufferedText ??= {};
+    const chunks = buffers[field] ??= [typeof previous === 'string' ? previous : ''];
+    chunks.push(chunk);
   }
   /**
-   * accept and applySnapshotPatch store detached snapshots here. Check capacity and clone before
-   * mutation. Budget failure throws RESULT_BUDGET_EXCEEDED and serialization or clone failures
-   * propagate. Replacing an existing entry discards its provisional buffer while preserving its
-   * first-seen position for finish.
+   * Store a detached snapshot and discard its provisional buffer. Map replacement preserves the
+   * item's first-seen position for finish.
    */
   private retainSnapshot(item: Item): void {
-    const size = Buffer.byteLength(JSON.stringify(item));
-    const previous = this.items.get(item.id);
-    const bytes = this.bytes - (previous?.serializedBytes ?? 0) + size;
-    if (bytes > this.maxBytes || (!previous && this.items.size >= this.maxItems)) throw new HarnessSdkError('RESULT_BUDGET_EXCEEDED');
-    this.items.set(item.id, { snapshot: structuredClone(item), serializedBytes: size });
-    this.bytes = bytes;
+    this.items.set(item.id, { snapshot: structuredClone(item) });
   }
 }
 
@@ -182,37 +164,8 @@ type TextField = 'text' | 'summary' | 'output';
 interface RetainedItem {
   /** Detached authoritative value, kept separate from provisional text. */
   snapshot: Item;
-  /** JSON bytes of the item after applying buffered text, excluding any surrounding array. */
-  serializedBytes: number;
   /** Separate buffers let reasoning text and summary grow independently. */
-  bufferedText?: Partial<Record<TextField, {
-    chunks: string[];
-    /** Tail used to account for surrogate pairs spanning deltas; empty chunks must preserve it. */
-    lastCodeUnit?: number;
-  }>>;
-}
-
-/**
- * Return the JSON byte change that append uses to check capacity, including the structural cost of
- * establishing a text field and any surrogate pair formed with the end of the existing text.
- */
-function serializedTextAppendByteDelta({ field, previous, chunk, bufferedText }: {
-  field: TextField;
-  previous: unknown;
-  chunk: string;
-  bufferedText: NonNullable<RetainedItem['bufferedText']>[TextField];
-}): number {
-  const prefix = typeof previous === 'string' ? previous : '';
-  const lastCodeUnit = bufferedText ? bufferedText.lastCodeUnit : prefix.charCodeAt(prefix.length - 1);
-  const chunkContentBytes = Buffer.byteLength(JSON.stringify(chunk)) - 2; // Exclude string quotes.
-  const surrogatePairByteDelta = splitSurrogateByteAdjustment(lastCodeUnit, chunk);
-  let fieldStructureByteDelta = 0;
-  if (!bufferedText && typeof previous !== 'string') {
-    fieldStructureByteDelta = previous === undefined
-      ? Buffer.byteLength(JSON.stringify(field)) + 4 // Comma, colon and empty string quotes.
-      : 2 - Buffer.byteLength(JSON.stringify(previous)); // Replace the previous value with empty string quotes.
-  }
-  return chunkContentBytes + surrogatePairByteDelta + fieldStructureByteDelta;
+  bufferedText?: Partial<Record<TextField, string[]>>;
 }
 
 /**
@@ -222,7 +175,7 @@ function serializedTextAppendByteDelta({ field, previous, chunk, bufferedText }:
  */
 function materializeItem({ snapshot, bufferedText }: RetainedItem): Item {
   if (!bufferedText) return snapshot;
-  return { ...snapshot, ...Object.fromEntries(Object.entries(bufferedText).map(([field, buffer]) => [field, buffer.chunks.join('')])) } as Item;
+  return { ...snapshot, ...Object.fromEntries(Object.entries(bufferedText).map(([field, chunks]) => [field, chunks.join('')])) } as Item;
 }
 
 /**
@@ -234,16 +187,4 @@ function finalMessageText(items: readonly Item[], isExcluded?: (item: Item) => b
     .filter((item): item is Extract<Item, { type: 'agentMessage' }> => item.type === 'agentMessage' && item.phase === 'final' && !(isExcluded?.(item) ?? false))
     .map(item => item.text)
     .join('\n');
-}
-
-/**
- * Correct append accounting when a chunk joins a trailing high surrogate to a leading low surrogate.
- * JSON replaces two isolated escapes (6 bytes each) with one UTF-8 pair (4 bytes); empty chunks and
- * non-pair boundaries need no adjustment.
- */
-function splitSurrogateByteAdjustment(previousCodeUnit: number | undefined, chunk: string): number {
-  const endsWithHighSurrogate = previousCodeUnit !== undefined && previousCodeUnit >= 0xd800 && previousCodeUnit <= 0xdbff;
-  const firstCodeUnit = chunk.charCodeAt(0);
-  const startsWithLowSurrogate = firstCodeUnit >= 0xdc00 && firstCodeUnit <= 0xdfff;
-  return endsWithHighSurrogate && startsWithLowSurrogate ? 4 - 2 * 6 : 0;
 }

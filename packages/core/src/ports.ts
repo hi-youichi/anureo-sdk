@@ -200,6 +200,8 @@ export interface RuntimeOptions {
    * abort/expiry does not abandon late backend cleanup.
    */
   openTimeoutMs?: number;
+  /** On transport failure or disposal, release local interaction waits without answering the peer. */
+  detachInteractions?: boolean;
   /**
    * Bound actionable interaction lifetime in milliseconds. Defaults to 600_000.
    * An earlier native expiry takes precedence.

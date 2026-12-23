@@ -41,7 +41,9 @@ export interface RuntimeRegistration {
   models?:()=>Promise<{id:string;name:string;isDefault?:boolean;group?:"primary"|"more";effortLevels?:string[];defaultEffort?:string;supportsFast?:boolean}[]>;
   getAuthStatus?:()=>Promise<RuntimeAuthStatus>;
   /** Provider query only: return evidence, never resubmit or mutate an execution. */
-  inspectExecution?:(binding:SessionRecord["binding"],turnId?:string)=>Promise<{stopped:boolean;status?:"completed"|"interrupted"|"failed";turnId?:string}>;
+  inspectExecution?:(binding:SessionRecord["binding"],turnId?:string)=>Promise<{stopped:boolean;status?:"completed"|"interrupted"|"failed";turnId?:string;activeTurnId?:string}>;
+  /** Resume can reattach to the same already-running execution in an independently owned runtime. */
+  reattachRunning?:boolean;
 }
 export interface PermissionPolicyPort {
   isFullAccess(context:{adapterId:string;config:JsonObject;overrides?:JsonObject}):boolean;
@@ -111,6 +113,7 @@ interface Subscription {id:string;sessionId:string;connection:HostConnection;las
 type Values=Record<string,unknown>;
 const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"] as const;
 const writes=new Set(["hx.session.create","hx.session.open","hx.session.close","hx.session.fork","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore","hx.turn.start","hx.turn.steer","hx.turn.interrupt","hx.interaction.respond","hx.interaction.cancel",...goalWrites,"hx.compact.start","hx.review.start","hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard",...Array.from(["enqueue","update","remove","restore","sideChat","reorder","clear","pause","resume","run","dispatch","steer","retry"],action=>`hx.queue.${action}`)]);
+const REATTACH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000];
 const metadataWrites=new Set(["hx.session.open","hx.session.close","hx.session.revert","hx.session.config.set","hx.session.archive","hx.session.restore",...goalWrites,"hx.session.harness.set","hx.workspace.integrate","hx.workspace.discard"]);
 const revisionRequired=new Set([...metadataWrites,"hx.session.fork","hx.turn.start","hx.compact.start","hx.review.start"]);
 const str=(p:Values,key:string)=>{const v=p[key];if(typeof v!=="string"||!v)throw new HostError("INVALID_PARAMS");return v;};
@@ -130,6 +133,8 @@ export class HarnessHost {
   private bootstrap?:Promise<void>;
   private backgroundStarted=false;
   private bootstrapRetry?:ReturnType<typeof setTimeout>;
+  private reattachTask?:Promise<void>;
+  private reattachRetry?:ReturnType<typeof setTimeout>;
   private readonly initialized=new Set<string>();
   private readonly live=new Map<string,LiveSession>();
   private readonly subscriptions=new Map<string,Subscription>();
@@ -1145,6 +1150,7 @@ export class HarnessHost {
       } else client=backend;
     }catch(cause){this.releaseRuntime(descriptor.id);throw cause;}
     let mcp:RuntimeMcpBinding|undefined;
+    let openingReader:LiveSession['reader']|undefined;
     try{
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");
       const mcpEnabled=!(descriptor.adapterId==="hermes"&&mode==="resume");
@@ -1153,14 +1159,18 @@ export class HarnessHost {
       const boundServers=mcp?.servers;
       const mcpServers=boundServers?[...boundServers,...(record.mcpServers??[]).filter(server=>!boundServers.some(bound=>bound.name===server.name))]:record.mcpServers;
       // @anureo/sdk 0.3.2 将 SessionOpenParams 收紧为按 mode 判别的联合（fork 必带 fork 明细）；host 侧 wire 形状不变，此处断言过渡。
-      const session=await client.openSession({requestId:randomUUID(),mode,binding:record.binding,cwd:record.cwd,config:record.config,...(mcpServers&&mcpEnabled?{mcpServers}:{}),...(record.model?{model:record.model}:{}),...(record.permissionMode?{permissionMode:record.permissionMode}:{}),...(record.instructions&&descriptor.adapterId!=="hermes"?{instructions:record.instructions}:{}),...(fork?{fork}:{})} as Parameters<typeof client.openSession>[0]);
+      const observe = mode === 'resume' && descriptor.reattachRunning && record.executionMode !== 'swarm';
+      const session=await client.openSession({requestId:randomUUID(),mode,binding:record.binding,cwd:record.cwd,config:record.config,...(mcpServers&&mcpEnabled?{mcpServers}:{}),...(record.model?{model:record.model}:{}),...(record.permissionMode?{permissionMode:record.permissionMode}:{}),...(record.instructions&&descriptor.adapterId!=="hermes"?{instructions:record.instructions}:{}),...(fork?{fork}:{})} as Parameters<typeof client.openSession>[0], observe ? {
+        observe: opening => { openingReader = opening.events()[Symbol.asyncIterator](); },
+      } : undefined);
       if(this.shuttingDown)throw new HostError("HOST_CLOSED");if(record.executionMode!=='swarm')descriptor.capabilities={...session.capabilities};
       const nativeTurnToCanonical = mode === "resume"
         ? this.store.executionTurnMap(record.id, record.bindingGeneration ?? 1)
         : new Map<string, string>();
       if(fork&&fork.sourceSessionId){const origin=this.live.get(fork.sourceSessionId);if(origin)for(const [nativeId,canonicalId] of origin.nativeTurnToCanonical)nativeTurnToCanonical.set(nativeId,canonicalId);}
-      return{client,session,reader:session.events()[Symbol.asyncIterator](),pump:Promise.resolve(),runtimeConfigId:descriptor.id,registration:descriptor,bindingGeneration:record.bindingGeneration??1,nativeTurnToCanonical,pendingCanonical:[],streamSeqs:new Map(),mcp};
+      return{client,session,reader:openingReader??session.events()[Symbol.asyncIterator](),pump:Promise.resolve(),runtimeConfigId:descriptor.id,registration:descriptor,bindingGeneration:record.bindingGeneration??1,nativeTurnToCanonical,pendingCanonical:[],streamSeqs:new Map(),mcp};
     }catch(cause){
+      await openingReader?.return?.();
       this.releaseMcp(mcp);
       try{await client.dispose();}catch{
         if(!this.storageClosed&&this.hasSession(record.id)){const current=this.store.session(record.id);current.status="recoveryRequired";current.uncertainRuntimeConfigIds=[...new Set([...(current.uncertainRuntimeConfigIds??[]),descriptor.id])];this.store.saveSession(current);}
@@ -1244,7 +1254,10 @@ export class HarnessHost {
       record.model=state.model;
       if(typeof state.config.model==="string")record.config={...record.config,model:state.config.model};
     }
-    record.binding={...live.session.binding};record.status="ready";record.capabilities=redactor.capabilities(live.session.capabilities);record.capabilityRevision=record.capabilityRevision??1;this.store.saveSession(record);
+    const nativeTurnId=record.activeTurnId ? this.store.nativeTurn(record.id,record.activeTurnId) : undefined;
+    const reattaching=record.status==='recoveryRequired'&&live.registration.reattachRunning;
+    const status=reattaching ? nativeTurnId&&snapshot.activeTurnIds.includes(nativeTurnId)?'running':'recoveryRequired' : 'ready';
+    record.binding={...live.session.binding};record.status=status;record.capabilities=redactor.capabilities(live.session.capabilities);record.capabilityRevision=record.capabilityRevision??1;this.store.saveSession(record);
     const nativeGoal=snapshot.goal;
     const prior=record.goal?.goal;
     const goal=nativeGoal?.goal?.status==="complete"&&prior?.status==="complete"&&prior.objective===nativeGoal.goal.objective
@@ -1423,20 +1436,95 @@ export class HarnessHost {
     }
   }
   private async reconcile(record:SessionRecord):Promise<unknown> {
-    // Explicit reconciliation may terminate an independently owned runtime, but never resubmits.
-    if(record.status==="recoveryRequired"||this.store.queue(record.id).items.some(item=>item.state==="unknown")){
-      const evidence=await this.executionEvidence(record.id,record.activeTurnId,true);
+    await this.serial(record.id,async()=>{
+      const current=this.store.session(record.id);
+      if(current.status!=="recoveryRequired"&&!this.store.queue(record.id).items.some(item=>item.state==="unknown"))return;
+      if(await this.reconcileExternalTurn(current))return;
+      const evidence=await this.executionEvidence(current.id,current.activeTurnId,true);
       if(evidence.quiescent){
-        const events=this.store.reconcileStopped(record,this.live.has(record.id),evidence.evidenceRef);
+        const events=this.store.reconcileStopped(current,this.live.has(current.id),evidence.evidenceRef);
         for(const event of events)this.publish(event);
       }
-    }
+    });
     // Original operation results stay unknown. Retry is a separate explicit intent with a new turn ID.
     return {session:this.publicSession(record.id),operations:this.store.incomplete().filter(o=>o.row.session_id===record.id).map(o=>o.value)};
   }
+  private externalRecoveryRuntime(record:SessionRecord):RuntimeRegistration|undefined {
+    if(record.archived||record.status!=="recoveryRequired"||!record.activeTurnId||record.executionMode==='swarm'||record.uncertainRuntimeConfigIds?.length)return;
+    return this.runtimes.find(runtime=>runtime.id===record.runtimeConfigId&&runtime.adapterId===record.adapterId&&runtime.reattachRunning&&!runtime.ownedRuntime);
+  }
+  private scheduleExternalReattach(attempt=0):void {
+    if(!this.backgroundStarted||this.shuttingDown||this.reattachTask||this.reattachRetry)return;
+    const task=this.reattachExternalTurns().then(retry=>{
+      const delay=REATTACH_RETRY_DELAYS_MS[attempt];
+      if(!retry||delay===undefined||this.shuttingDown)return;
+      this.reattachRetry=setTimeout(()=>{
+        this.reattachRetry=undefined;
+        void this.reloadCatalog().catch(cause=>this.reportReattachError(cause)).then(()=>this.scheduleExternalReattach(attempt+1));
+      },delay);
+      this.reattachRetry.unref?.();
+    }).catch(cause=>this.reportReattachError(cause)).finally(()=>{this.reattachTask=undefined;});
+    this.reattachTask=task;
+  }
+  private reportReattachError(cause:unknown):void {
+    if(!this.shuttingDown)try{this.options.onError?.(hostError(cause).code);}catch{}
+  }
+  private async reattachExternalTurns():Promise<boolean> {
+    if(!this.runtimes.some(runtime=>runtime.reattachRunning))return false;
+    let retry=false;
+    for(const record of this.store.sessions()){
+      if(this.shuttingDown)break;
+      if(!this.externalRecoveryRuntime(record)||this.live.has(record.id))continue;
+      await this.serial(record.id,async()=>{
+        if(this.shuttingDown||!this.hasSession(record.id)||this.live.has(record.id))return;
+        const current=this.store.session(record.id);
+        if(!this.externalRecoveryRuntime(current)||!this.store.nativeTurn(current.id,current.activeTurnId))return;
+        try{await this.reconcileExternalTurn(current);}catch(cause){this.reportReattachError(cause);}
+        if(!this.shuttingDown&&this.externalRecoveryRuntime(this.store.session(record.id)))retry=true;
+      });
+    }
+    return retry;
+  }
+  private async reconcileExternalTurn(record:SessionRecord):Promise<boolean> {
+    const turnId=record.activeTurnId;
+    const runtime=this.externalRecoveryRuntime(record);
+    if(!turnId||!runtime||runtime.available===false||!runtime.inspectExecution)return false;
+    const nativeTurnId=this.store.nativeTurn(record.id,turnId);
+    if(!nativeTurnId)return true;
+    let evidence=await runtime.inspectExecution(record.binding,nativeTurnId);
+    if(this.shuttingDown)throw new HostError("HOST_CLOSED");
+    const current=this.store.session(record.id);
+    if(current.activeTurnId!==turnId||current.bindingGeneration!==record.bindingGeneration||this.externalRecoveryRuntime(current)!==runtime)return true;
+    if(evidence.activeTurnId===nativeTurnId&&!this.live.has(record.id)){
+      const live=await this.prepareLive(current,runtime,"resume");
+      if(!this.shuttingDown&&this.externalRecoveryRuntime(current)===runtime&&live.session.snapshot.activeTurnIds.includes(nativeTurnId)){
+        this.installLive(current,live);
+        const event=this.store.append(current.id,{type:"host/recovery",payload:{stopped:false,reattached:true,turnId}},undefined,{turnId,bindingGeneration:live.bindingGeneration});
+        if(event)this.publish(event);
+        return true;
+      }
+      // The turn can finish between the read-only probe and thread/resume.
+      try{await live.reader.return?.();await this.disposeLive(live);}finally{this.releaseRuntime(runtime.id);}
+      if(this.shuttingDown)throw new HostError("HOST_CLOSED");
+      evidence=await runtime.inspectExecution(current.binding,nativeTurnId);
+    }
+    if(this.shuttingDown)throw new HostError("HOST_CLOSED");
+    const latest=this.store.session(record.id);
+    if(latest.activeTurnId!==turnId||latest.bindingGeneration!==current.bindingGeneration||this.externalRecoveryRuntime(latest)!==runtime)return true;
+    if(evidence.stopped&&evidence.turnId===nativeTurnId&&evidence.status){
+      const event=this.store.append(record.id,{type:"turn/completed",payload:{turnId,status:evidence.status}},undefined,{turnId});
+      if(event){
+        if(!this.live.has(record.id))this.store.saveSession({...this.store.session(record.id),status:"closed"});
+        this.publish(event);
+        this.completeQueuedTurn(record.id,turnId,evidence.status,undefined);
+        await this.turnHook("settled",record.id,turnId,evidence.status);
+      }
+    }
+    return true;
+  }
   /** Replaces discovery metadata and future factories; running sessions retain their original registration. */
   refreshRuntimes(runtimes:RuntimeRegistration[]):Promise<void> {
-    return this.queueCatalogRefresh(async()=>runtimes);
+    return this.queueCatalogRefresh(async()=>runtimes).then(()=>this.scheduleExternalReattach());
   }
   authChanged(providerId:string):void {
     if(this.shuttingDown)return;
@@ -1446,6 +1534,9 @@ export class HarnessHost {
   }
   /** Re-read the configured source. Explicit empty and invalid files never fall back to discovery. */
   refreshCatalog():Promise<void> {
+    return this.reloadCatalog().then(()=>this.scheduleExternalReattach());
+  }
+  private reloadCatalog():Promise<void> {
     if(!this.options.loadRuntimes)return Promise.resolve();
     return this.queueCatalogRefresh(this.options.loadRuntimes);
   }
@@ -1515,7 +1606,7 @@ export class HarnessHost {
     }
   }
   disconnect(connectionId:string):void {this.snapshotScopes.delete(connectionId);this.catalogScopes.delete(connectionId);this.initialized.delete(connectionId);for(const [id,sub] of this.subscriptions){if(sub.connection.id===connectionId){sub.active=false;this.subscriptions.delete(id);}}}
-  close():Promise<void> {this.shuttingDown=true;if(this.bootstrapRetry)clearTimeout(this.bootstrapRetry);return this.closing??=this.performClose();}
+  close():Promise<void> {this.shuttingDown=true;if(this.bootstrapRetry)clearTimeout(this.bootstrapRetry);if(this.reattachRetry)clearTimeout(this.reattachRetry);return this.closing??=this.performClose();}
   private async performClose():Promise<void> {
     for(const sub of this.subscriptions.values())sub.active=false;this.subscriptions.clear();this.initialized.clear();this.catalogScopes.clear();this.snapshotScopes.clear();
     this.releaseSubagentReaders(this.runtimes);
@@ -1527,7 +1618,7 @@ export class HarnessHost {
     };
     const liveCleanup=[...this.live.values()].map(async live=>{await this.disposeLive(live).catch(()=>{});await live.reader.return?.();await live.pump.catch(()=>{});});
     await drain([...this.subagentReaderCleanup.values(),...liveCleanup]);
-    await drain([...this.inFlight]);
+    await drain([...this.inFlight,...(this.reattachTask?[this.reattachTask]:[])]);
     try{for(const {row,value} of this.store.incomplete()){
       const ended:OperationResult=row.phase==="accepted"&&value.state==="accepted"?{...value,state:"failed",outcomeUnknown:false,error:{code:"NOT_DISPATCHED",message:"NOT_DISPATCHED",retryable:false,outcomeUnknown:false}}:this.unknownResult(value);
       this.closedResults.set(value.operationId,ended);

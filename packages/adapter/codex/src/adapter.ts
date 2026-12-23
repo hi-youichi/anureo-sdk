@@ -1,7 +1,7 @@
 /** Owns adapter negotiation, session process startup and independent read-only probes. */
 import { AHP_PROTOCOL_CONTRACT, assertRequest, negotiateVersion, type Capabilities, type InitializeParams, type InitializeResult, type SessionBinding, type SessionOpenParams } from '@anureo/protocol'
 import { HarnessSdkError, type BackendSession, type HarnessAdapter, type SessionEventSink } from '@anureo/sdk'
-import { spawnHarnessProcess, type HarnessProcess } from '@anureo/sdk/process'
+import type { HarnessProcess } from '@anureo/sdk/process'
 import { CodexJsonlClient, CodexRpcError } from './jsonl'
 import { record, type NativeRecord } from './native-values'
 import type { CodexAdapterOptions } from './options'
@@ -11,9 +11,10 @@ import { readAccountStatus } from './account'
 import { readCodexModels, type CodexModel } from './models'
 import { readCodexThreads, type CodexThreadListParams, type CodexThreadPage } from './threads'
 import { CodexBackendSession, type TurnIdentities } from './session'
+import { openCodexTransport } from './transport'
 
 /**
- * Connect an SDK client to Codex over stdio. Pass this adapter to createClient to let the SDK
+ * Connect an SDK client to Codex over stdio or a local daemon socket. Pass this adapter to createClient to let the SDK
  * initialize it, open sessions and release it during client disposal. Direct hosts must await
  * initialization before opening sessions and dispose the adapter after use.
  */
@@ -119,7 +120,7 @@ export class CodexNativeAdapter implements HarnessAdapter {
       cwd,
       query: async client => {
         const response = record(await client.request('thread/read', { threadId: binding.nativeRef.value, includeTurns: true }))
-        return inspectThread(record(response.thread), { threadId: binding.nativeRef.value, nativeTurnId })
+        return inspectThread(record(response.thread), { threadId: binding.nativeRef.value, nativeTurnId, external: !!this.options.appServerUrl })
       },
       onFailure: () => ({ stopped: false }),
     })
@@ -250,9 +251,7 @@ export class CodexNativeAdapter implements HarnessAdapter {
 
   /** Start the configured app server for an open or probe. Propagate launch failures and transfer cleanup of the returned process to the caller. */
   private launchProcess(cwd: string | undefined): Promise<HarnessProcess> {
-    return (this.options.processFactory ?? spawnHarnessProcess)({
-      command: this.options.command, args: this.options.args ?? ['app-server'], cwd, env: this.options.env,
-    })
+    return openCodexTransport(this.options, cwd)
   }
 
   /**
@@ -304,7 +303,7 @@ type PreparedSessionOpen = { params: SessionOpenParams; source?: TurnIdentities 
 const RETIRED_SOURCE_LIMIT = 64
 
 /** Only exact terminal evidence permits a caller to treat an execution as stopped. */
-type ExecutionInspection = { stopped: false } | { stopped: true; status: 'completed'|'interrupted'|'failed'; turnId: string }
+type ExecutionInspection = { stopped: false; activeTurnId?: string } | { stopped: true; status: 'completed'|'interrupted'|'failed'; turnId: string }
 
 const PROBES = {
   models: { name: 'anureo-harness-models', interactionError: 'No interactive surface during model discovery' },
@@ -324,12 +323,14 @@ function isTerminalStatus(status: unknown): status is 'completed' | 'interrupted
 }
 
 /** Evaluate inspectExecution's thread/read reply. Require matching thread and turn identities, explicit idle state and terminal status for every turn. */
-function inspectThread(thread: NativeRecord, { threadId, nativeTurnId }: { threadId: string; nativeTurnId: string }): ExecutionInspection {
-  if (thread.id !== threadId || record(thread.status).type !== 'idle' || !Array.isArray(thread.turns)) return { stopped: false }
+function inspectThread(thread: NativeRecord, { threadId, nativeTurnId, external }: { threadId: string; nativeTurnId: string; external: boolean }): ExecutionInspection {
+  if (thread.id !== threadId || !Array.isArray(thread.turns)) return { stopped: false }
   const turns = thread.turns.map(record)
-  if (turns.some(turn => !isTerminalStatus(turn.status))) return { stopped: false }
   const target = turns.find(turn => turn.id === nativeTurnId)
-  if (!target || !isTerminalStatus(target.status)) return { stopped: false }
+  const status = record(thread.status).type
+  if (status === 'active' && target?.status === 'inProgress') return { stopped: false, activeTurnId: nativeTurnId }
+  const quiescent = status === 'idle' || (external && status === 'notLoaded')
+  if (!quiescent || !target || !isTerminalStatus(target.status) || turns.some(turn => !isTerminalStatus(turn.status))) return { stopped: false }
   return { stopped: true, status: target.status, turnId: nativeTurnId }
 }
 

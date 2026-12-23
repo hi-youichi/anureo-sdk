@@ -73,8 +73,13 @@ export class CodexBackendSession implements BackendSession {
   /** Open the native thread after the handshake and await any restored metadata publication. CodexNativeAdapter.openSession registers the backend on success and disposes the client if policy, identity, native, or sink errors reject. */
   async open(): Promise<void> {
     const threadOptions = this.threadOptions()
-    const result = await this.openNativeThread(threadOptions)
-    await this.restoreThread(result)
+    if (this.options.appServerUrl && this.params.mode === 'resume') {
+      // Process the resumed turn before the daemon replays requests for it on this connection.
+      this.threadId = this.params.binding.nativeRef!.value
+      await this.client.request('thread/resume', { ...threadOptions, threadId: this.threadId }, undefined, result => this.restoreThread(result, true))
+    } else {
+      await this.restoreThread(await this.openNativeThread(threadOptions))
+    }
     if (this.capabilities.goal?.actions?.length) {
       const revision = this.goalRevision
       try {
@@ -459,12 +464,18 @@ export class CodexBackendSession implements BackendSession {
     })
   }
   /** Commit open's native identity and restored title before publishing metadata. Missing identity or sink failure rejects the open; CodexNativeAdapter.openSession then disposes its client. */
-  private async restoreThread(result: unknown): Promise<void> {
+  private async restoreThread(result: unknown, attachActive = false): Promise<void> {
     const thread = record(record(result).thread)
+    if (attachActive && thread.id !== this.threadId) throw new HarnessSdkError('SESSION_BINDING_MISMATCH')
     this.threadId = string(thread.id) ?? this.threadId
     if (!this.threadId) throw new HarnessSdkError('PROTOCOL_ERROR', 'Native thread identity missing')
     this.binding = { ...this.binding, nativeRef: { provider: 'codex', value: this.threadId } }
     this.state.binding = this.binding
+    if (attachActive && record(thread.status).type === 'active' && Array.isArray(thread.turns)) {
+      for (const turn of thread.turns.map(record)) {
+        if (turn.status === 'inProgress' && typeof turn.id === 'string') await this.ensureStarted(turn.id)
+      }
+    }
     const title = typeof thread.name === 'string' || thread.name === null ? thread.name : undefined
     const extensions: Record<string, unknown> = {}
     for (const [key, value] of Object.entries({

@@ -7,6 +7,7 @@ export type { CodexThreadSummary, CodexThreadListParams, CodexThreadPage } from 
 export { resolveCodexProfile, codexCapabilities, type CodexProfile } from './profile'
 export { createCodexCatalogSession } from './catalog'
 export { CodexJsonlClient, CodexRpcError } from './jsonl'
+export { supportsCodexAppServerUrl } from './transport'
 export { mapItems } from './mapping'
 export { mapUsage } from './usage'
 export { readCodexSubagentHistory } from './subagent-history'

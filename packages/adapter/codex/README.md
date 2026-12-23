@@ -1,6 +1,6 @@
 # @anureo/adapter-codex
 
-Adapter connecting the Anureo SDK to the [Codex](https://github.com/openai/codex) CLI's `app-server` mode over stdio JSONL. It spawns the binary, speaks Codex's native protocol, and maps requests, events, items, and usage onto the unified AHP session model.
+Adapter connecting the Anureo SDK to the [Codex](https://github.com/openai/codex) CLI's `app-server` mode over stdio JSONL, a local Unix socket, or a loopback WebSocket. It maps native requests, events, items, and usage onto the unified AHP session model.
 
 > Part of the [Anureo SDK workspace](../../../README.md). Install with `npm install @anureo/adapter-codex`.
 
@@ -35,6 +35,8 @@ try {
 
 The adapter probes the binary's version during initialization (or trusts an explicit `options.version` from a host probe) and derives its capabilities from a native behavior profile.
 
+To use an independently managed process, start `codex app-server --listen unix://` and set `appServerUrl` to `unix://`. For a custom Unix socket, append its absolute path to the same prefix on both sides. The adapter launches `codex app-server proxy` to connect over the local socket. `command` selects the proxy and the version-probe binary. A loopback `ws://127.0.0.1:4500` endpoint is also supported. Disposing the client closes its connection. To leave native approvals pending for a later attachment, set `runtime.detachInteractions: true` on the SDK client. Hosts can retain the native thread binding and resume it on the same app server.
+
 ## Version profiles
 
 Codex's native protocol changes between releases. The adapter selects the newest profile whose minimum version is no higher than the reported version. Below `0.148.0`, nothing is known about the native schema: only the safe baseline capability set is published.
@@ -60,7 +62,7 @@ Use `resolveCodexProfile(version)` and `codexCapabilities(version)` to inspect t
 
 `CodexModel` preserves the native ID and display name, optional picker `description`, `inputModalities`, default/hidden flags, supported `efforts` with descriptions, `defaultEffort`, and `serviceTiers`. These describe discovery results, not account prices, measured quality, or the effective settings of a running thread. Applications may use them to build model selection guidance without inferring capability from model names.
 
-`CodexAdapterOptions` extends the JSONL options (`timeoutMs`, `maxFrameBytes`, `maxPending`, `maxServerRequests`) with `command`, `args`, `cwd`, `env`, `version`, `processFactory` (for injected transports and tests), `diagnostic`, and `maxHistoryItems`.
+`CodexAdapterOptions` extends the JSONL options (`timeoutMs`, `maxFrameBytes`, `maxPending`, `maxServerRequests`) with `command`, `args`, `appServerUrl`, `cwd`, `env`, `version`, `processFactory` (for injected transports and tests), `diagnostic`, and `maxHistoryItems`.
 
 ## Code structure
 
@@ -70,6 +72,7 @@ Use `resolveCodexProfile(version)` and `codexCapabilities(version)` to inspect t
 | [`src/adapter.ts`](src/adapter.ts), [`src/options.ts`](src/options.ts) | Own adapter initialization, native client ownership and host launch configuration. |
 | [`src/session.ts`](src/session.ts) | Dispatches session requests and routes native notifications into SDK events. |
 | [`src/jsonl.ts`](src/jsonl.ts) | Implements the `./jsonl` entry: request correlation, server requests and stdio connection cleanup. |
+| [`src/transport.ts`](src/transport.ts), [`src/unix-transport.ts`](src/unix-transport.ts) | Open an owned stdio process or connect to an existing app server over a local socket. |
 | [`src/mapping.ts`](src/mapping.ts), [`src/usage.ts`](src/usage.ts), [`src/file-changes.ts`](src/file-changes.ts) | Implement item, usage and file-change projections; `./mapping` exposes the mapping helpers. |
 | [`src/catalog.ts`](src/catalog.ts), [`src/models.ts`](src/models.ts), [`src/account.ts`](src/account.ts) | Own the `./catalog` query lifecycle and model/account projections. |
 | [`src/subagent-reader.ts`](src/subagent-reader.ts), [`src/subagent-history.ts`](src/subagent-history.ts) | Own reusable child-thread connections, verify native spawn edges and project paginated child history. |

@@ -174,7 +174,7 @@ key with value `undefined` enables manual responses through session events and
 | API | Purpose |
 | --- | --- |
 | `turn.id` | Read the execution ID shared by all handles observing that execution. |
-| `turn.result(wait?)` | Wait for the execution's terminal result or read it if already retained. |
+| `turn.result(wait?)` | Read the execution's complete terminal result, waiting for completion if needed. |
 | `turn.events(options?)` | Subscribe to future events for this execution. |
 | `turn.steer({ input }, wait?)` | Wait for native confirmation that input was appended to this exact execution. Requires `session.capabilities.input?.steer?.atomicMatch` and rejects stale targets. |
 | `turn.interrupt(wait?)` | Request interruption of this exact execution when supported. Use `result()` to observe its terminal status. |
@@ -194,6 +194,12 @@ A timeout after dispatch can leave the native outcome unknown. Check
 `HarnessSdkError.outcomeUnknown` before retrying to avoid duplicate work.
 [`EventSubscriptionOptions`](src/types.ts) controls cancellation and
 per-subscription queue limits.
+
+The session caches completed ordinary results within an approximate byte budget
+(`limits.maxRetainedResultBytes`, 16 MiB by default). Results needed by
+unresolved submissions stay cached until those associations settle. An existing
+`Turn` handle keeps access to its complete result after cache eviction. A new
+submission associated with an evicted result fails with `TURN_RESULT_EXPIRED`.
 
 ## Adapter API
 

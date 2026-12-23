@@ -7,6 +7,8 @@ export interface CodexAdapterOptions extends JsonlOptions {
   command: string;
   /** Native server arguments; defaults to ['app-server'], while version probing always uses ['--version']. */
   args?: string[];
+  /** Loopback WebSocket URL or unix://[absolute socket path] of an independently managed Codex app server. */
+  appServerUrl?: string;
   /** Default working directory for version probing, standalone reads and the catalog. Session opens supply their own cwd. */
   cwd?: string;
   /** Environment passed to the process factory, including any explicitly selected Codex home. */

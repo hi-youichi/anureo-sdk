@@ -99,8 +99,9 @@ export class CodexJsonlClient {
    * failed process writes, malformed responses and disposal report unknown outcomes without replay
    * or native cancellation. A timeout does not release write capacity until the write settles.
    * Explicit null waits for the reply or a transport failure without a response deadline.
+   * A restore callback runs before reading the next frame and must not wait for another native RPC.
    */
-  request<T = unknown>(method: string, params: NativeRecord = {}, timeoutMs: number | null = this.options.timeoutMs ?? 30_000): Promise<T> {
+  request<T = unknown>(method: string, params: NativeRecord = {}, timeoutMs: number | null = this.options.timeoutMs ?? 30_000, restore?: (value: T) => Promise<void>): Promise<T> {
     if (this.closed) return Promise.reject(new HarnessSdkError('CONNECTION_CLOSED'))
     const maxPending = this.options.maxPending ?? 128
     if (this.pending.size >= maxPending || this.queuedRequests >= maxPending) return Promise.reject(new HarnessSdkError('BACKPRESSURE_EXCEEDED'))
@@ -120,7 +121,7 @@ export class CodexJsonlClient {
         this.pending.delete(id)
         reject(new HarnessSdkError('REQUEST_TIMEOUT', 'Native request outcome is unknown', false, true))
       }, timeoutMs)
-      this.pending.set(id, { resolve: value => resolve(value as T), reject, timer })
+      this.pending.set(id, { resolve: value => resolve(value as T), reject, timer, restore: restore && (value => restore(value as T)) })
       this.queuedRequests++
       void this.enqueueWrite(encoded).finally(() => { this.queuedRequests-- }).catch(() => {
         const waiting = this.takePendingRequest(id)
@@ -235,7 +236,7 @@ export class CodexJsonlClient {
       this.startServerRequest({ id, method, params: record(message.params) })
       return
     }
-    this.settleResponse(id, message)
+    return this.settleResponse(id, message)
   }
   /** Reserve a slot before invoking the handler. The reader observes overflow and synchronous throws. For returned promises, release the slot after the handler and any fallback settle, even if the reply was written earlier. */
   private startServerRequest(request: NativeRequest): void {
@@ -267,7 +268,7 @@ export class CodexJsonlClient {
     return { reply, reject }
   }
   /** Settle receive's validated response ID after removing its waiter and deadline. Ignore late/duplicate replies; reject native errors safely, prefer error over result and reject missing payloads as protocol errors. */
-  private settleResponse(id: number | string, message: NativeRecord): void {
+  private settleResponse(id: number | string, message: NativeRecord): void | Promise<void> {
     const waiting = this.takePendingRequest(id)
     if (!waiting) return // A late or duplicate response has no waiter to settle.
     if (Object.hasOwn(message, 'error')) {
@@ -279,6 +280,13 @@ export class CodexJsonlClient {
         return
       }
     } else if (Object.hasOwn(message, 'result')) {
+      if (waiting.restore) {
+        // A resume response establishes its active turn before following events and requests.
+        return waiting.restore(message.result).then(() => waiting.resolve(message.result), cause => {
+          waiting.reject(cause)
+          throw cause
+        })
+      }
       waiting.resolve(message.result)
       return
     }
@@ -328,4 +336,5 @@ interface PendingRequest {
   resolve(value: unknown): void
   reject(cause: unknown): void
   timer: ReturnType<typeof setTimeout> | undefined
+  restore?: (value: unknown) => Promise<void>
 }

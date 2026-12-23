@@ -432,20 +432,125 @@ test('completed snapshots rotate while newly pending submissions do not pin olde
   } finally { await f.client.dispose(); }
 });
 
-test('result byte pressure reclaims a completed execution while its Turn stays readable', async () => {
+test('a turn publishes and retains items beyond 2,048', async () => {
+  const f = await fixture((_method, params, sink) => startWithReceipt(sink, {
+    submissionId: asSubmitParams(params).submissionId, turnId: 'long-turn',
+  }));
+  const observed: AhpEvent[] = [];
+  const reading = (async () => {
+    for await (const event of f.session.events()) {
+      observed.push(event);
+      if (event.type === 'turn/completed') break;
+    }
+  })();
+  void reading.catch(() => {});
+  try {
+    const turn = await f.session.submit({ input: 'work' });
+    for (let index = 0; index < 2_048; index++) {
+      const item = { id: `reasoning-${index}`, type: 'reasoning' as const };
+      await f.sink.emit({ type: 'item/completed', payload: { item } }, { turnId: turn.id });
+    }
+    const command = { id: 'command', type: 'toolCall', kind: 'command', title: 'Continue' } as const;
+    await f.sink.emit({ type: 'item/started', payload: { item: command } }, { turnId: turn.id });
+    await f.sink.emit({ type: 'item/completed', payload: { item: command } }, { turnId: turn.id });
+    await f.sink.emit({ type: 'turn/completed', payload: { turnId: turn.id, status: 'completed' } });
+
+    await reading;
+    expect(observed.slice(-3).map(event => event.type)).toEqual(['item/started', 'item/completed', 'turn/completed']);
+    const result = await turn.result();
+    expect(result.status).toBe('completed');
+    expect(result.items).toHaveLength(2_049);
+    expect(result.items.at(-1)).toEqual(command);
+  } finally { await f.client.dispose(); await Promise.allSettled([reading]); }
+});
+
+test('a turn publishes and preserves more than 16 MiB of result items', async () => {
+  const f = await fixture((_method, params, sink) => startWithReceipt(sink, {
+    submissionId: asSubmitParams(params).submissionId, turnId: 'large-turn',
+  }));
+  let publishedBytes = 0;
+  const reading = (async () => {
+    for await (const event of f.session.events()) {
+      if (event.type === 'item/completed' && event.payload.item.type === 'reasoning') {
+        publishedBytes += Buffer.byteLength(event.payload.item.text ?? '');
+      }
+      if (event.type === 'turn/completed') break;
+    }
+  })();
+  void reading.catch(() => {});
+  try {
+    const turn = await f.session.submit({ input: 'work' });
+    const text = 'x'.repeat(6 * 1024 * 1024);
+    for (const id of ['first', 'second', 'third']) {
+      await f.sink.emit({ type: 'item/completed', payload: { item: { id, type: 'reasoning', text } } }, { turnId: turn.id });
+    }
+    await f.sink.emit({ type: 'turn/completed', payload: { turnId: turn.id, status: 'completed' } });
+
+    await reading;
+    expect(publishedBytes).toBe(18 * 1024 * 1024);
+    const result = await turn.result();
+    expect(result.status).toBe('completed');
+    expect(result.items.map(item => item.type === 'reasoning' ? item.text?.length : undefined))
+      .toEqual([text.length, text.length, text.length]);
+  } finally { await f.client.dispose(); await Promise.allSettled([reading]); }
+}, 15_000);
+
+test('the structured output byte budget does not cap accumulated ordinary turn results', async () => {
   let n = 0;
   const f = await fixture((_m, p, sink) => startWithReceipt(sink, {
     submissionId: asSubmitParams(p).submissionId, turnId: `turn-${++n}`,
   }), { limits: { maxResultBytes: 160 } });
   try {
     const first = await f.session.submit({ input: 'first' });
+    const second = await f.session.submit({ input: 'second' });
     const firstText = 'a'.repeat(50);
     const secondText = 'b'.repeat(50);
-    await completed(f.sink, first.id, firstText);
-    const second = await f.session.submit({ input: 'second' });
-    await completed(f.sink, second.id, secondText);
+    await f.sink.emit({ type: 'item/completed', payload: { item: { id: 'answer', type: 'agentMessage', phase: 'final', text: firstText } } }, { turnId: first.id });
+    await f.sink.emit({ type: 'item/completed', payload: { item: { id: 'answer', type: 'agentMessage', phase: 'final', text: secondText } } }, { turnId: second.id });
+    await f.sink.emit({ type: 'turn/completed', payload: { turnId: first.id, status: 'completed' } });
+    await f.sink.emit({ type: 'turn/completed', payload: { turnId: second.id, status: 'completed' } });
     expect(await first.result()).toMatchObject({ text: firstText });
     expect(await second.result()).toMatchObject({ text: secondText });
+    expect(f.session.snapshot.status).toBe('ready');
+  } finally { await f.client.dispose(); }
+});
+
+test('the completed result budget evicts older results while preserving handles and late lifecycle events', async () => {
+  const text = 'content'.repeat(40);
+  const f = await fixture(async (_method, params, sink) => {
+    const { submissionId, input } = asSubmitParams(params);
+    const name = (input[0] as { text: string }).text;
+    const turnId = name.replace('observe ', '');
+    if (name === turnId) await started(sink, turnId);
+    return { submissionId, accepted: true, disposition: 'started', turnId };
+  }, { limits: { maxRetainedResultBytes: 1800 } });
+  try {
+    const first = await f.session.submit({ input: 'first' });
+    const pendingItem = { id: 'member', type: 'subagent', subagentId: 'child', state: 'running' } as const;
+    await f.sink.emit({ type: 'item/started', payload: { item: pendingItem } }, { turnId: first.id });
+    await completed(f.sink, first.id, text);
+    const second = await f.session.submit({ input: 'second' });
+    await completed(f.sink, second.id, text);
+
+    await expect(f.session.submit({ input: 'observe first' })).rejects.toMatchObject({ code: 'TURN_RESULT_EXPIRED' });
+    expect(await (await f.session.submit({ input: 'observe second' })).result()).toMatchObject({ text });
+    await f.sink.emit({ type: 'item/completed', payload: { item: { ...pendingItem, state: 'completed' } } }, { turnId: first.id });
+    expect(await first.result()).toMatchObject({ text, items: [pendingItem, expect.objectContaining({ text })] });
+    expect(f.session.snapshot.status).toBe('ready');
+  } finally { await f.client.dispose(); }
+});
+
+test('the completed result budget keeps an oversized result until its earlier submission binds', async () => {
+  const text = 'output bigger than the cache';
+  const f = await fixture(async (_method, params, sink) => {
+    const { submissionId } = asSubmitParams(params);
+    await started(sink, 'late');
+    await completed(sink, 'late', text);
+    return { submissionId, accepted: true, disposition: 'started', turnId: 'late' };
+  }, { limits: { maxRetainedResultBytes: 32 } });
+  try {
+    const turn = await f.session.submit({ input: 'work' });
+    expect(await turn.result()).toMatchObject({ text, status: 'completed' });
     expect(f.session.snapshot.status).toBe('ready');
   } finally { await f.client.dispose(); }
 });

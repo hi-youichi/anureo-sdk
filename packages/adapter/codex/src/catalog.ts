@@ -1,11 +1,12 @@
 /** Owns the shared connection for read-only Codex discovery. */
 import { catalogPhase, type CatalogProbeOptions } from '@anureo/sdk/diagnostics'
 import { HarnessSdkError } from '@anureo/sdk'
-import { spawnHarnessProcess, type HarnessProcess } from '@anureo/sdk/process'
+import type { HarnessProcess } from '@anureo/sdk/process'
 import { CodexJsonlClient } from './jsonl'
 import { readAccountStatus } from './account'
 import { readCodexModels } from './models'
 import type { CodexAdapterOptions } from './options'
+import { openCodexTransport } from './transport'
 
 /** Launch and transport settings for a catalog and its owned process handles. */
 export type { CodexAdapterOptions } from './options'
@@ -149,12 +150,7 @@ export function createCodexCatalogSession(options: CodexAdapterOptions) {
     return (async () => {
       const child = await catalogPhase(context, 'spawn', async () => {
         // The phase can reject for cancellation after the launcher has returned a process.
-        spawned = await (options.processFactory ?? spawnHarnessProcess)({
-          command: options.command,
-          args: options.args ?? ['app-server'],
-          cwd: options.cwd,
-          env: options.env,
-        })
+        spawned = await openCodexTransport(options)
         return spawned
       })
       if (context.signal?.aborted) {

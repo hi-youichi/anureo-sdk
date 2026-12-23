@@ -96,13 +96,11 @@ export interface ClientOptions {
     maxExecutions?: number;
     /** Maximum retained submission/association records per session; defaults to 1024. */
     maxSubmissions?: number;
-    /**
-     * Budget for retained execution item snapshots in serialized UTF-8 bytes. Defaults to 16 MiB.
-     * Applies within each execution and across the session. Structured output uses a separate
-     * retention budget of the same size.
-     */
+    /** Byte budget for structured output retention and candidates, defaulting to 16 MiB. */
     maxResultBytes?: number;
-    /** Maximum distinct retained items per execution; defaults to 2048. */
+    /** Approximate byte budget for cached ordinary results per session, defaulting to 16 MiB. Issued Turn handles and unresolved associations keep their results. */
+    maxRetainedResultBytes?: number;
+    /** Maximum distinct text items retained for a structured output submission; defaults to 2048. */
     maxItems?: number;
   };
 }
