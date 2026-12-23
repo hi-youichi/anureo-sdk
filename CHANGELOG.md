@@ -13,6 +13,10 @@ marked **BREAKING**.
 - Let an idle session dispatch one queued message while keeping the rest of a paused queue paused.
 - Ship precompiled AHP validators for SDK consumers that disallow runtime script evaluation, including Electron renderers.
 
+## [0.3.44] - 2026-12-24
+
+- List and search native Grok sessions in the current workspace and import an existing native session into Host.
+
 ## [0.3.43] - 2026-12-24
 
 - Inspect and manage Grok hooks and plugins through their native catalogs, including enable, disable, and reload.

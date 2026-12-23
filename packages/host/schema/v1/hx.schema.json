@@ -2872,6 +2872,210 @@
       },
       "additionalProperties": false
     },
+    "HxNativeWorkspaceSession": {
+      "type": "object",
+      "properties": {
+        "nativeSessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "nativeSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionListParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionSearchParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "sessionId",
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionListResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canImport": {
+          "type": "boolean"
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeWorkspaceSession"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canImport",
+        "sessions"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionSearchResult": {
+      "type": "object",
+      "properties": {
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canImport": {
+          "type": "boolean"
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HxNativeWorkspaceSession"
+          }
+        },
+        "nextOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "bootstrapping": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bindingGeneration",
+        "canImport",
+        "sessions",
+        "bootstrapping"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionImportParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bindingGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nativeSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId",
+        "bindingGeneration",
+        "idempotencyKey",
+        "nativeSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "HxNativeWorkspaceSessionImportResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/OperationResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "HxNativeHook": {
       "type": "object",
       "properties": {
@@ -6217,6 +6421,18 @@
     "hx.nativeSkills.list": [
       "HxNativeSkillsListParams",
       "HxNativeSkillsListResult"
+    ],
+    "hx.nativeWorkspaceSessions.list": [
+      "HxNativeWorkspaceSessionListParams",
+      "HxNativeWorkspaceSessionListResult"
+    ],
+    "hx.nativeWorkspaceSessions.search": [
+      "HxNativeWorkspaceSessionSearchParams",
+      "HxNativeWorkspaceSessionSearchResult"
+    ],
+    "hx.nativeWorkspaceSessions.import": [
+      "HxNativeWorkspaceSessionImportParams",
+      "HxNativeWorkspaceSessionImportResult"
     ],
     "hx.nativeHooks.list": [
       "HxSessionGetParams",

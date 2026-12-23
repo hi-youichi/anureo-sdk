@@ -1,9 +1,31 @@
+import { isAbsolute, relative } from 'node:path';
 import { HarnessSdkError } from '@anureo/sdk';
 import { record } from './mapping';
 
 export const GROK_COMMANDS_EXTENSION = { name: 'x-anureo/grok-commands', version: '1', method: '_x.ai/commands/list' } as const;
 export const GROK_SESSION_INFO_EXTENSION = { name: 'x-anureo/grok-session-info', version: '1', method: '_x.ai/session/info' } as const;
-export const GROK_SESSION_READERS = [GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION] as const;
+export const GROK_WORKSPACE_SESSIONS = { name: 'x-anureo/grok-workspace-sessions', version: '1', method: '_x.ai/session/list' } as const;
+export const GROK_WORKSPACE_SESSION_SEARCH = { name: 'x-anureo/grok-workspace-session-search', version: '1', method: '_x.ai/session/search' } as const;
+export const GROK_WORKSPACE_SESSION_FIND = { name: 'x-anureo/grok-workspace-session-find', version: '1', method: '_x.ai/session/find' } as const;
+export const GROK_SESSION_READERS = [GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_WORKSPACE_SESSIONS, GROK_WORKSPACE_SESSION_SEARCH, GROK_WORKSPACE_SESSION_FIND] as const;
+
+export interface GrokWorkspaceSession {
+  nativeSessionId: string;
+  title?: string;
+  updatedAt?: string;
+  model?: string;
+}
+
+export interface GrokWorkspaceSessionPage {
+  sessions: GrokWorkspaceSession[];
+  nextCursor?: string;
+}
+
+export interface GrokWorkspaceSessionSearchPage {
+  sessions: GrokWorkspaceSession[];
+  nextOffset?: number;
+  bootstrapping: boolean;
+}
 
 export interface GrokCommand {
   name: string;
@@ -60,6 +82,42 @@ function text(value: unknown): string | undefined {
 
 function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function workspaceSessions(entries: unknown, cwd: string): GrokWorkspaceSession[] {
+  if (!Array.isArray(entries)) throw new HarnessSdkError('GROK_SESSION_CATALOG_BAD_RESPONSE');
+  const sessions = new Map<string, GrokWorkspaceSession>();
+  for (const raw of entries) {
+    const entry = record(raw);
+    const nativeSessionId = text(entry.sessionId), sessionCwd = text(entry.cwd);
+    if (!nativeSessionId || !sessionCwd || !isAbsolute(sessionCwd) || relative(cwd, sessionCwd) !== '' || sessions.has(nativeSessionId)) continue;
+    const title = text(entry.title) ?? text(entry.summary);
+    const updatedAt = text(entry.updatedAt), model = text(entry.modelId);
+    sessions.set(nativeSessionId, {
+      nativeSessionId, ...(title ? { title: Array.from(title).slice(0, 300).join('') } : {}),
+      ...(updatedAt ? { updatedAt } : {}), ...(model ? { model } : {}),
+    });
+  }
+  return [...sessions.values()];
+}
+
+export function grokWorkspaceSessionPage(reply: unknown, cwd: string): GrokWorkspaceSessionPage {
+  const data = payload(reply);
+  const nextCursor = text(data.nextCursor);
+  return { sessions: workspaceSessions(data.sessions, cwd), ...(nextCursor ? { nextCursor } : {}) };
+}
+
+export function grokWorkspaceSessionSearchPage(reply: unknown, cwd: string, offset: number): GrokWorkspaceSessionSearchPage {
+  const data = payload(reply);
+  const next = count(data.nextOffset);
+  const nextOffset = next !== undefined && next > offset && next <= 1_000 ? next : undefined;
+  return { sessions: workspaceSessions(data.results, cwd), ...(nextOffset === undefined ? {} : { nextOffset }), bootstrapping: data.bootstrapping === true };
+}
+
+export function grokWorkspaceSessionMatch(reply: unknown, cwd: string, nativeId: string): GrokWorkspaceSession {
+  const [session] = workspaceSessions([payload(reply).session], cwd);
+  if (!session || session.nativeSessionId !== nativeId) throw new HarnessSdkError('RESOURCE_NOT_FOUND');
+  return session;
 }
 
 export function grokCommandCatalog(reply: unknown): GrokCommandCatalog {

@@ -14,7 +14,12 @@ import { GROK_SUBAGENTS_EXTENSION, grokCancelReceipt, grokChildSnapshot, grokChi
 import { GROK_MCP_EXTENSION, GrokMcpRegistry, isGrokMcpNotification } from './grok-mcp';
 import { GROK_TERMINALS_EXTENSION, GrokTerminals, type GrokForegroundShell, type GrokShellBackgroundResult } from './grok-terminals';
 import { GROK_USAGE_EXTENSION, grokSessionUsage, type GrokSessionUsage } from './grok-usage';
-import { GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_SESSION_READERS, grokCommandCatalog, grokSessionInfo, type GrokCommandCatalog, type GrokSessionInfo } from './grok-session-details';
+import {
+  GROK_COMMANDS_EXTENSION, GROK_SESSION_INFO_EXTENSION, GROK_SESSION_READERS, GROK_WORKSPACE_SESSIONS,
+  GROK_WORKSPACE_SESSION_SEARCH, GROK_WORKSPACE_SESSION_FIND, grokCommandCatalog, grokSessionInfo, grokWorkspaceSessionPage,
+  grokWorkspaceSessionSearchPage, grokWorkspaceSessionMatch,
+  type GrokCommandCatalog, type GrokSessionInfo, type GrokWorkspaceSession, type GrokWorkspaceSessionPage, type GrokWorkspaceSessionSearchPage,
+} from './grok-session-details';
 import {
   GROK_SKILLS_EXTENSION, GROK_WORKFLOWS_EXTENSION, GROK_HOOKS_EXTENSION, GROK_PLUGIN_CATALOG_EXTENSION,
   GROK_HOOKS_CONTROL_EXTENSION, GROK_PLUGIN_CONTROL_EXTENSION, grokSkills, grokWorkflows, grokHookCatalog,
@@ -342,6 +347,40 @@ export class GrokBuildAcpAdapter extends AcpAdapter {
     }
     if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || record(record(receipt).result ?? receipt).success === false) {
       throw new HarnessSdkError('GROK_SIDE_QUESTION_PROMOTION_UNCONFIRMED', 'Grok did not confirm the side question promotion', false, true);
+    }
+  }
+
+  async listWorkspaceSessions(sessionId: string, { limit = 30, cursor }: { limit?: number; cursor?: string } = {}): Promise<GrokWorkspaceSessionPage> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    const reply = await this.readSessionDetails(session, GROK_WORKSPACE_SESSIONS, {
+      cwd: session.cwd, limit, ...(cursor !== undefined ? { cursor } : {}),
+    });
+    return grokWorkspaceSessionPage(reply, session.cwd);
+  }
+
+  async searchWorkspaceSessions(sessionId: string, query: string, { limit = 20, offset = 0 }: { limit?: number; offset?: number } = {}): Promise<GrokWorkspaceSessionSearchPage> {
+    if (!query.trim() || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+        || !Number.isSafeInteger(offset) || offset < 0 || offset > 1_000) throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    const reply = await this.readSessionDetails(session, GROK_WORKSPACE_SESSION_SEARCH, {
+      cwd: session.cwd, query, limit, offset, includeContent: false,
+    });
+    return grokWorkspaceSessionSearchPage(reply, session.cwd, offset);
+  }
+
+  async findWorkspaceSession(sessionId: string, nativeSessionId: string): Promise<GrokWorkspaceSession> {
+    if (!nativeSessionId.trim()) throw new HarnessSdkError('INVALID_PARAMS');
+    const session = this.liveSession(sessionId);
+    const extension = GROK_WORKSPACE_SESSION_FIND;
+    if (this.unavailableLiveExtensions.has(extension.name)) throw new HarnessSdkError('CAPABILITY_UNSUPPORTED');
+    try {
+      const reply = await this.call(extension.method, { sessionId: nativeSessionId, cwd: session.cwd });
+      if (!session.acceptsPeerTraffic) throw new HarnessSdkError('SESSION_CLOSED');
+      return grokWorkspaceSessionMatch(reply, session.cwd, nativeSessionId);
+    } catch (error) {
+      await this.withdrawLiveExtension(extension.name, error);
+      throw error;
     }
   }
 

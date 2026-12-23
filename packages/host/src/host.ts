@@ -19,7 +19,7 @@ import type { HxNativeTask, HxNativeTaskStopReceipt } from "./legacy-protocol";
 import type { HxNativeMcpAuthStatusResult, HxNativeMcpCatalog, HxNativeMcpCommand, HxNativeMcpReceipt, HxNativeMcpResourceResult } from "./legacy-protocol";
 import type { HxNativeTerminal, HxNativeTerminalCommandParams, HxNativeTerminalCommandReceipt, HxNativeTerminalOutputResult, HxNativeTerminalStartParams } from "./legacy-protocol";
 import type { HxNativeBackgroundShellReceipt, HxNativeCommandCatalog, HxNativeForegroundShell, HxNativeSessionInfo, HxNativeSessionUsage } from "./legacy-protocol";
-import type { HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
+import type { HxNativeWorkspaceSession, HxNativeWorkspaceSessionListResult, HxNativeWorkspaceSessionSearchResult, HxNativeSkill, HxNativeWorkflow, HxNativeHooksCatalog, HxNativeHooksCommand, HxNativeHooksReceipt, HxNativePluginsCatalog, HxNativePluginsCommand, HxNativePluginsReceipt } from "./legacy-protocol";
 import { nativeSubagentActivity } from "./native-subagent";
 import type { RpcRequest, RpcResponse } from "./rpc";
 import { sessionSummary, type SessionListParams, type SessionListResult } from "./protocol";
@@ -43,6 +43,11 @@ export interface RuntimeRegistration {
   suggestNativePrompt?:(client:Client,sessionId:string)=>Promise<{suggestion:string|null}>;
   askNativeSideQuestion?:(client:Client,sessionId:string,question:string)=>Promise<{answer:string;forkId?:string}>;
   promoteNativeSideQuestion?:(client:Client,sessionId:string,forkId:string,title:string)=>Promise<NonNullable<SessionBinding['nativeRef']>>;
+  nativeWorkspaceSessions?: {
+    list:(client:Client,sessionId:string,options:{limit?:number;cursor?:string})=>Promise<Omit<HxNativeWorkspaceSessionListResult,'bindingGeneration'|'canImport'>>;
+    search:(client:Client,sessionId:string,query:string,options:{limit?:number;offset?:number})=>Promise<Omit<HxNativeWorkspaceSessionSearchResult,'bindingGeneration'|'canImport'>>;
+    find?:(client:Client,sessionId:string,nativeSessionId:string)=>Promise<{session:HxNativeWorkspaceSession;nativeRef:NonNullable<SessionBinding['nativeRef']>}>;
+  };
   nativeHooks?: {
     list:(client:Client,sessionId:string)=>Promise<HxNativeHooksCatalog>;
     command:(client:Client,sessionId:string,command:HxNativeHooksCommand)=>Promise<HxNativeHooksReceipt>;
@@ -157,12 +162,12 @@ export interface HostOptions {
   resolveInput?:(context:{sessionId:string;projectId:string;cwd:string;input:InputBlock[];references:HxContextReference[]})=>Promise<InputBlock[]>;
 }
 interface RuntimeMcpBinding {servers:readonly McpServer[];release():void}
-interface LiveSession {sideQuestions?:Map<string,string>;promotedSideQuestions?:Set<string>;client:Client;session:Session;reader:AsyncIterator<AhpEvent>;pump:Promise<void>;runtimeConfigId:string;registration:RuntimeRegistration;bindingGeneration:number;nativeTurnToCanonical:Map<string,string>;pendingCanonical:string[];streamSeqs:Map<string,number>;mcp?:RuntimeMcpBinding;nativeQueueBusy?:boolean}
+interface LiveSession {workspaceSessionCursors?:Map<string,{userId:string;nativeCursor:string}>;sideQuestions?:Map<string,string>;promotedSideQuestions?:Set<string>;client:Client;session:Session;reader:AsyncIterator<AhpEvent>;pump:Promise<void>;runtimeConfigId:string;registration:RuntimeRegistration;bindingGeneration:number;nativeTurnToCanonical:Map<string,string>;pendingCanonical:string[];streamSeqs:Map<string,number>;mcp?:RuntimeMcpBinding;nativeQueueBusy?:boolean}
 interface Subscription {id:string;sessionId:string;connection:HostConnection;lastSeq:number;pending:number;bytes:number;tail:Promise<void>;active:boolean}
 type Values=Record<string,unknown>;
 const goalWrites=["hx.goal.set","hx.goal.clear","hx.goal.pause","hx.goal.resume"] as const;
 const subagentWrites=new Set<HxMethod>(["hx.subagents.cancel","hx.subagents.message"]);
-const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeHooks.command","hx.nativePlugins.command","hx.nativeSkills.setEnabled"]);
+const nativeConfigWrites=new Set<HxMethod>(["hx.nativeMcp.command","hx.nativeMcp.replace","hx.nativeWorkspaceSessions.import","hx.nativeHooks.command","hx.nativePlugins.command","hx.nativeSkills.setEnabled"]);
 const nativeTerminalWrites=new Set<HxMethod>(["hx.nativeTerminals.start","hx.nativeTerminals.command","hx.nativeTerminals.backgroundShell"]);
 const nativeAssistanceWrites=new Set<HxMethod>(["hx.session.nativeRecap.start","hx.session.nativeSuggestPrompt"]);
 const nativeSideQuestion="hx.session.nativeSideQuestion";
@@ -496,7 +501,7 @@ export class HarnessHost {
     if(method==="hx.initialize") {
       if(!(p.protocolVersions as number[]).includes(1))throw new HostError("PROTOCOL_VERSION_UNSUPPORTED");
       this.initialized.add(connection.id);
-      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
+      return {protocolVersion:1,features:["durable-events","operations","private-interactions","catalog-snapshots-v1","goal-events-v1","queue-restore-v1","queue-dispatch-v1","queue-side-chat-v1","native-queue-v1","native-tasks-v1","native-mcp-v1","native-terminals-v1","native-session-usage-v1","native-commands-v1","native-session-info-v1","native-skills-v1","native-hooks-v1","native-plugins-v1","native-workspace-sessions-v1","native-workflows-v1","native-prompt-history-v1","native-session-title-v1","native-recap-v1","native-suggest-prompt-v1","native-side-question-v1","native-side-question-promotion-v1",...(this.options.workspaces?.withSharedWorktree?["queue-side-chat-worktree-v1"]:[])],limits:{maxEventPage:1000}};
     }
     if(!this.initialized.has(connection.id))throw new HostError("NOT_INITIALIZED");
     const result=writes.has(method)?await this.write(connection,method,p):await this.read(connection,method,p);
@@ -571,6 +576,38 @@ export class HarnessHost {
         await this.authorizedSession(connection,p,"viewer");
         if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
         return this.redactor(record.id).json({bindingGeneration:live.bindingGeneration,[field]:data});
+      }
+      case "hx.nativeWorkspaceSessions.list":case "hx.nativeWorkspaceSessions.search":{
+        const principal=this.principal(connection);
+        await this.runtimeAdministration(principal);
+        const live=this.requireLive(record.id),port=live.registration.nativeWorkspaceSessions;
+        if(!port)throw new HostError("CAPABILITY_UNSUPPORTED");
+        const limit=p.limit as number|undefined,cursor=optionalStr(p,"cursor");
+        const known=cursor?live.workspaceSessionCursors?.get(cursor):undefined;
+        if(cursor&&known?.userId!==principal.userId)throw new HostError("INVALID_PARAMS");
+        const page=method==="hx.nativeWorkspaceSessions.list"
+          ?await port.list(live.client,record.id,{limit,cursor:known?.nativeCursor})
+          :await port.search(live.client,record.id,str(p,"query"),{limit,offset:p.offset as number|undefined});
+        const latest=this.principal(connection);
+        if(latest.userId!==principal.userId)throw new HostError("AUTH_REQUIRED");
+        await this.runtimeAdministration(latest);
+        const current=await this.authorizedSession(connection,p,"viewer");
+        const canImport=!!port.find&&!current.archived&&!current.managed&&!current.permissionDowngrade&&current.status!=="recoveryRequired"&&
+          (current.workspaceBinding?.kind!=="worktree"||!!this.options.workspaces?.withSharedWorktree)&&
+          await this.authorizedSession(connection,p,"maintainer").then(()=>true,cause=>{
+            if(hostError(cause).code==="PROJECT_FORBIDDEN")return false;
+            throw cause;
+          });
+        if(this.live.get(record.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+        const result={bindingGeneration:live.bindingGeneration,canImport,...page};
+        if("nextCursor" in result&&result.nextCursor){
+          const cursors=live.workspaceSessionCursors??=new Map();
+          const id=randomUUID();
+          cursors.set(id,{userId:principal.userId,nativeCursor:result.nextCursor});
+          if(cursors.size>128)cursors.delete(cursors.keys().next().value!);
+          result.nextCursor=id;
+        }
+        return this.redactor(record.id).json(result);
       }
       case "hx.nativeHooks.list":case "hx.nativePlugins.list":{
         await this.runtimeAdministration(this.principal(connection));
@@ -1053,6 +1090,7 @@ export class HarnessHost {
     if(["hx.review.start","hx.goal.set","hx.goal.resume","hx.compact.start"].includes(method))await this.validateConfig(principal,current,current.config);
     if(method.startsWith("hx.queue."))return await this.performQueue(method,p,current,principal,turnId,operationId!) as unknown as JsonValue;
     switch(method) {
+      case "hx.nativeWorkspaceSessions.import": return this.importNativeWorkspaceSession(current,principal,p);
       case "hx.nativeHooks.command":case "hx.nativePlugins.command":{
         const live=this.requireLive(id);
         if(live.bindingGeneration!==p.bindingGeneration)throw new HostError("BINDING_GENERATION_MISMATCH");
@@ -1255,6 +1293,52 @@ export class HarnessHost {
     await this.options.validateConfig?.({principal,sessionId:record.id,projectId:record.projectId,runtimeConfigId:record.runtimeConfigId,adapterId:record.adapterId,config:structuredClone(config),...(overrides?{overrides:structuredClone(overrides)}:{})});
   }
   private workspacePublic(binding:import('./workspaces').WorkspaceBinding) {const {cwd,...metadata}=binding;return metadata;}
+  private nativeWorkspaceSession(source:SessionRecord,id:string,ownerId:string,title:string|undefined):SessionRecord {
+    const now=Date.now();
+    return {
+      id,projectId:source.projectId,ownerId,adapterId:source.adapterId,
+      runtimeConfigId:source.runtimeConfigId,cwd:source.cwd,
+      binding:{sessionId:id,adapterId:source.adapterId,runtimeConfigId:source.runtimeConfigId},
+      bindingGeneration:1,config:source.config,model:source.model,status:"closed",latestSeq:0,revision:1,archived:false,
+      createdAt:now,updatedAt:now,title,nativeTitle:title,fallbackTitle:title,
+      workspace:source.workspace,workspaceBinding:source.workspaceBinding,agentId:source.agentId,
+      instructions:source.instructions,mcpServers:source.mcpServers,executionMode:source.executionMode,permissionMode:source.permissionMode,
+      ...(source.workspaceBinding?.kind==="worktree"?{sharedWorktreeOwnerId:source.sharedWorktreeOwnerId??source.id}:{}),
+    };
+  }
+  private async importNativeWorkspaceSession(source:SessionRecord,principal:Principal,p:Values):Promise<JsonValue> {
+    const live=this.requireLive(source.id),find=live.registration.nativeWorkspaceSessions?.find;
+    if(!find)throw new HostError("CAPABILITY_UNSUPPORTED");
+    const generation=source.bindingGeneration??1;
+    if(live.bindingGeneration!==generation)throw new HostError("BINDING_GENERATION_MISMATCH");
+    const nativeSessionId=str(p,"nativeSessionId");
+    return this.serial("native-workspace-session-import",async()=>{
+      const {session,nativeRef}=await find(live.client,source.id,nativeSessionId);
+      if(session.nativeSessionId!==nativeSessionId||nativeRef.value!==nativeSessionId)throw new HostError("RESOURCE_NOT_FOUND");
+      if(this.live.get(source.id)!==live)throw new HostError("BINDING_GENERATION_MISMATCH");
+      const existing=this.store.sessions().find(record=>record.runtimeConfigId===source.runtimeConfigId&&
+        record.binding.nativeRef?.provider===nativeRef.provider&&record.binding.nativeRef.value===nativeRef.value);
+      if(existing){
+        if(existing.projectId!==source.projectId||existing.stagedSideChat)throw new HostError("RESOURCE_NOT_FOUND");
+        return {sessionId:existing.id};
+      }
+      const title=session.title===undefined?undefined:this.redactor(source.id).json(session.title) as string;
+      const id=randomUUID(),child=this.nativeWorkspaceSession(source,id,principal.userId,title);
+      child.binding.nativeRef=nativeRef;
+      await this.validateConfig(principal,child,child.config);
+      const commit=()=>{
+        if(this.shuttingDown||this.storageClosed)throw new HostError("HOST_CLOSED");
+        const current=this.store.session(source.id);
+        if(current.archived)throw new HostError("SESSION_ARCHIVED");
+        if(current.permissionDowngrade)throw new HostError("PERMISSION_DOWNGRADE_PENDING");
+        if(this.live.get(source.id)!==live||(current.bindingGeneration??1)!==generation||current.cwd!==source.cwd)throw new HostError("BINDING_GENERATION_MISMATCH");
+        this.store.adoptNativeSession(source.id,child);
+      };
+      if(child.sharedWorktreeOwnerId)await this.withSharedWorktree(child,principal,commit);
+      else commit();
+      return {sessionId:id};
+    });
+  }
   private async promoteQuestion(source:SessionRecord,live:LiveSession,principal:Principal,p:Values):Promise<JsonValue> {
     const promote=live.registration.promoteNativeSideQuestion;
     if(!promote)throw new HostError("CAPABILITY_UNSUPPORTED");
@@ -1272,17 +1356,8 @@ export class HarnessHost {
     const safeTitle=this.redactor(source.id).json(title) as string;
     const worktree=source.workspaceBinding?.kind==="worktree";
     if(worktree&&!this.options.workspaces?.withSharedWorktree)throw new HostError("SIDE_CHAT_WORKTREE_UNAVAILABLE");
-    const now=Date.now();
-    const child:SessionRecord={
-      id,projectId:source.projectId,ownerId:principal.userId,adapterId:source.adapterId,
-      runtimeConfigId:source.runtimeConfigId,cwd:source.cwd,binding:{sessionId:id,adapterId:source.adapterId,runtimeConfigId:source.runtimeConfigId},
-      bindingGeneration:1,config:source.config,model:source.model,status:"closed",latestSeq:0,revision:1,archived:false,
-      createdAt:now,updatedAt:now,title:safeTitle,nativeTitle:safeTitle,fallbackTitle:safeTitle,
-      nativeSideQuestionSource:{sessionId:source.id,bindingGeneration:generation},
-      workspace:source.workspace,workspaceBinding:source.workspaceBinding,agentId:source.agentId,
-      instructions:source.instructions,mcpServers:source.mcpServers,executionMode:source.executionMode,permissionMode:source.permissionMode,
-      ...(worktree?{sharedWorktreeOwnerId:source.sharedWorktreeOwnerId??source.id}:{}),
-    };
+    const child=this.nativeWorkspaceSession(source,id,principal.userId,safeTitle);
+    child.nativeSideQuestionSource={sessionId:source.id,bindingGeneration:generation};
     await this.validateConfig(principal,child,child.config);
     const assertCurrent=()=>{
       if(this.shuttingDown||this.storageClosed)throw new HostError("HOST_CLOSED");
@@ -1296,7 +1371,7 @@ export class HarnessHost {
     child.binding.nativeRef=await promote(live.client,source.id,fork,safeTitle);
     const commit=()=>{
       assertCurrent();
-      this.store.adoptNativeSideQuestion(source.id,child);
+      this.store.adoptNativeSession(source.id,child);
       (live.promotedSideQuestions??=new Set()).add(id);
     };
     try {

@@ -127,7 +127,7 @@ export class SqliteHostStore {
     this.db.query("INSERT INTO hx_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(`private:${sessionId}`,JSON.stringify(hints));
     this.privateHints.set(sessionId,hints);
   }
-  adoptNativeSideQuestion(sourceId:string,child:SessionRecord):void {
+  adoptNativeSession(sourceId:string,child:SessionRecord):void {
     this.db.transaction(()=>{
       this.saveSession(child);
       this.inheritPrivate(sourceId,child.id);
